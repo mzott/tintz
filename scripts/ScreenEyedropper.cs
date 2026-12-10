@@ -96,6 +96,9 @@ namespace ChemDrawColorPicker
         internal static extern bool IsWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        internal static extern IntPtr GetParent(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
         internal static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
         [DllImport("user32.dll")]
@@ -269,10 +272,15 @@ namespace ChemDrawColorPicker
                 return snap;
             }
 
-            // 2. Fallback: standalone ScrollBar child controls owned by searchRoot
+            // 2. Fallback: standalone ScrollBar child controls — target their direct parent (the actual view/splitter)
             if (foundVCtl != IntPtr.Zero || foundHCtl != IntPtr.Zero)
             {
-                snap.Hwnd = searchRoot;
+                IntPtr owner = IntPtr.Zero;
+                if (foundVCtl != IntPtr.Zero)
+                    owner = NativeMethods.GetParent(foundVCtl);
+                if (owner == IntPtr.Zero && foundHCtl != IntPtr.Zero)
+                    owner = NativeMethods.GetParent(foundHCtl);
+                snap.Hwnd = (owner != IntPtr.Zero) ? owner : searchRoot;
                 snap.Vx = ctlVx;
                 snap.Vy = ctlVy;
                 snap.VScrollCtl = foundVCtl;
@@ -358,12 +366,33 @@ namespace ChemDrawColorPicker
 
                 if (snap.VScrollCtl != IntPtr.Zero || snap.HScrollCtl != IntPtr.Zero)
                 {
+                    IntPtr vOwner = (snap.VScrollCtl != IntPtr.Zero && NativeMethods.IsWindow(snap.VScrollCtl))
+                        ? NativeMethods.GetParent(snap.VScrollCtl) : IntPtr.Zero;
+                    IntPtr hOwner = (snap.HScrollCtl != IntPtr.Zero && NativeMethods.IsWindow(snap.HScrollCtl))
+                        ? NativeMethods.GetParent(snap.HScrollCtl) : IntPtr.Zero;
+                    if (vOwner == IntPtr.Zero) vOwner = snap.Hwnd;
+                    if (hOwner == IntPtr.Zero) hOwner = snap.Hwnd;
+
                     if (snap.VScrollCtl != IntPtr.Zero && NativeMethods.IsWindow(snap.VScrollCtl))
-                        ApplyBarScroll(snap.Hwnd, NativeMethods.SB_CTL, NativeMethods.WM_VSCROLL, snap.VScrollCtl, snap.Vy);
+                        ApplyBarScroll(vOwner, NativeMethods.SB_CTL, NativeMethods.WM_VSCROLL, snap.VScrollCtl, snap.Vy);
                     if (snap.HScrollCtl != IntPtr.Zero && NativeMethods.IsWindow(snap.HScrollCtl))
-                        ApplyBarScroll(snap.Hwnd, NativeMethods.SB_CTL, NativeMethods.WM_HSCROLL, snap.HScrollCtl, snap.Vx);
-                    NativeMethods.RedrawWindow(snap.Hwnd, IntPtr.Zero, IntPtr.Zero,
+                        ApplyBarScroll(hOwner, NativeMethods.SB_CTL, NativeMethods.WM_HSCROLL, snap.HScrollCtl, snap.Vx);
+
+                    NativeMethods.RedrawWindow(vOwner, IntPtr.Zero, IntPtr.Zero,
                         NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_UPDATENOW | NativeMethods.RDW_ALLCHILDREN);
+
+                    // Wait briefly and verify ChemDraw didn't reset the ScrollBar back to 0 during async layout
+                    if (attempt == 0 && (snap.Vy > 0 || snap.Vx > 0))
+                    {
+                        Thread.Sleep(110);
+                        NativeMethods.SCROLLINFO checkV;
+                        if (snap.Vy > 0 && snap.VScrollCtl != IntPtr.Zero &&
+                            TryGetScrollInfo(snap.VScrollCtl, NativeMethods.SB_CTL, out checkV) &&
+                            checkV.nPos != snap.Vy)
+                        {
+                            continue;
+                        }
+                    }
                     return true;
                 }
 
