@@ -81,7 +81,8 @@
     }
 
     function hsvToRgb(h, s, v) {
-        const hh = ((Number(h) % 360) + 360) % 360;
+        const hNum = Number(h);
+        const hh = Number.isFinite(hNum) ? (((hNum % 360) + 360) % 360) : 0;
         const ss = clamp(Number(s), 0, 100) / 100;
         const vv = clamp(Number(v), 0, 100) / 100;
 
@@ -145,7 +146,8 @@
     }
 
     function hslToRgb(h, s, l) {
-        const hh = ((Number(h) % 360) + 360) % 360;
+        const hNum = Number(h);
+        const hh = Number.isFinite(hNum) ? (((hNum % 360) + 360) % 360) : 0;
         const ss = clamp(Number(s), 0, 100) / 100;
         const ll = clamp(Number(l), 0, 100) / 100;
 

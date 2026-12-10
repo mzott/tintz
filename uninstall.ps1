@@ -48,16 +48,15 @@ if (-not $AddInsDir) {
 }
 
 if (-not $AddInsDir) {
-    Write-Host "Color Picker Add-in is not currently installed."
-    exit 0
-}
-
-$target = Join-Path $AddInsDir 'Color Picker'
-if (Test-Path $target) {
-    Remove-Item -Path $target -Recurse -Force
-    Write-Host "Removed Color Picker Add-in from: $target" -ForegroundColor Green
+    Write-Host "Color Picker Add-in folder is not currently installed."
 } else {
-    Write-Host "Color Picker Add-in not found at: $target"
+    $target = Join-Path $AddInsDir 'Color Picker'
+    if (Test-Path $target) {
+        Remove-Item -Path $target -Recurse -Force
+        Write-Host "Removed Color Picker Add-in from: $target" -ForegroundColor Green
+    } else {
+        Write-Host "Color Picker Add-in not found at: $target"
+    }
 }
 
 $protoBase = 'HKCU:\Software\Classes\chemdraw-colorpicker'

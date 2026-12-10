@@ -66,9 +66,10 @@ $eyedropperSrc = Join-Path $PSScriptRoot 'scripts\ScreenEyedropper.cs'
 $toolsDir = Join-Path $sourceDir 'tools'
 $sourceExe = Join-Path $toolsDir 'ChemDrawScreenEyedropper.exe'
 if (Test-Path $eyedropperSrc) {
+    $winDir = if ($env:WINDIR) { $env:WINDIR } else { 'C:\Windows' }
     $cscCandidates = @(
-        'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe',
-        'C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe'
+        (Join-Path $winDir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
+        (Join-Path $winDir 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
     )
     $csc = $cscCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $csc) {

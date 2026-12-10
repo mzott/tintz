@@ -245,12 +245,21 @@
         return val.trim().replace(/\s+/g, ' ');
     }
 
-    function buildNodeCoordMap(doc) {
+    function normalizeNumList(val) {
+        var norm = normalizeAttr(val);
+        if (!norm) return '';
+        return norm.split(' ').map(function (tok) {
+            var n = Number(tok);
+            return Number.isFinite(n) ? n.toFixed(2) : tok;
+        }).join(' ');
+    }
+
+    function buildNodeCoordMap(scopeEl) {
         var map = Object.create(null);
-        var nodes = doc.getElementsByTagName('n');
+        var nodes = scopeEl.getElementsByTagName('n');
         for (var i = 0; i < nodes.length; i++) {
             var id = nodes[i].getAttribute('id');
-            var p = normalizeAttr(nodes[i].getAttribute('p'));
+            var p = normalizeNumList(nodes[i].getAttribute('p'));
             if (id && p) {
                 map[id] = p;
             }
@@ -261,11 +270,11 @@
     function getGeometricFingerprint(el, nodeCoordMap) {
         var tag = el.tagName;
         if (tag === 'n') {
-            var p = normalizeAttr(el.getAttribute('p'));
+            var p = normalizeNumList(el.getAttribute('p'));
             return p ? 'n|' + p : null;
         }
         if (tag === 't') {
-            var tp = normalizeAttr(el.getAttribute('p'));
+            var tp = normalizeNumList(el.getAttribute('p')) || normalizeNumList(el.getAttribute('BoundingBox'));
             var txt = (el.textContent || '').trim();
             return tp ? 't|' + tp + '|' + txt : null;
         }
@@ -280,37 +289,47 @@
             return null;
         }
         if (tag === 'arrow') {
-            var head = normalizeAttr(el.getAttribute('Head3D'));
-            var tail = normalizeAttr(el.getAttribute('Tail3D'));
+            var head = normalizeNumList(el.getAttribute('Head3D'));
+            var tail = normalizeNumList(el.getAttribute('Tail3D'));
             if (head && tail) return 'arrow|' + head + '|' + tail;
-            var abb = normalizeAttr(el.getAttribute('BoundingBox'));
+            var abb = normalizeNumList(el.getAttribute('BoundingBox'));
             return abb ? 'arrow|' + abb : null;
         }
-        var bb = normalizeAttr(el.getAttribute('BoundingBox'));
+        if (tag === 'curve') {
+            var cp = normalizeNumList(el.getAttribute('CurvePoints'));
+            if (cp) return 'curve|' + cp;
+        }
+        var bb = normalizeNumList(el.getAttribute('BoundingBox'));
         if (bb) return tag + '|' + bb;
-        var pos = normalizeAttr(el.getAttribute('p'));
+        var pos = normalizeNumList(el.getAttribute('p'));
         if (pos) return tag + '|' + pos;
         return null;
     }
 
-    function collectSelectedFingerprints(selectionCdxml) {
+    function collectSelectedInfo(selectionCdxml) {
         var selDoc = parseXml(selectionCdxml);
-        var nodeMap = buildNodeCoordMap(selDoc);
+        var byId = Object.create(null);
+        var idCount = 0;
         var fps = new Set();
         var pages = selDoc.getElementsByTagName('page');
         for (var p = 0; p < pages.length; p++) {
+            var pageNodeMap = buildNodeCoordMap(pages[p]);
             var all = pages[p].getElementsByTagName('*');
             for (var i = 0; i < all.length; i++) {
                 var el = all[i];
-                if (COLORABLE_TAGS.has(el.tagName)) {
-                    var fp = getGeometricFingerprint(el, nodeMap);
-                    if (fp) {
-                        fps.add(fp);
-                    }
+                if (!COLORABLE_TAGS.has(el.tagName)) continue;
+                var id = el.getAttribute('id');
+                var fp = getGeometricFingerprint(el, pageNodeMap);
+                if (fp) {
+                    fps.add(fp);
+                }
+                if (id && !byId[id]) {
+                    byId[id] = { tagName: el.tagName, fp: fp };
+                    idCount++;
                 }
             }
         }
-        return fps;
+        return { byId: byId, idCount: idCount, fps: fps };
     }
 
     function recolorElement(el, colorIndexStr) {
@@ -323,54 +342,67 @@
     }
 
     function findMatchedElements(doc, selectionCdxml) {
-        var selectedIds = collectSelectedIds(selectionCdxml);
+        var selInfo = collectSelectedInfo(selectionCdxml);
         var matched = [];
         var matchMode = 'none';
 
-        if (selectedIds.size > 0) {
+        if (selInfo.idCount > 0) {
+            var idCollision = false;
             var pages = doc.getElementsByTagName('page');
-            for (var p = 0; p < pages.length; p++) {
+            for (var p = 0; p < pages.length && !idCollision; p++) {
+                var pageNodeMap = buildNodeCoordMap(pages[p]);
                 var all = pages[p].getElementsByTagName('*');
                 for (var i = 0; i < all.length; i++) {
                     var el = all[i];
                     var id = el.getAttribute('id');
-                    if (id && selectedIds.has(id) && COLORABLE_TAGS.has(el.tagName)) {
+                    if (id && selInfo.byId[id] && COLORABLE_TAGS.has(el.tagName)) {
+                        var expected = selInfo.byId[id];
+                        if (el.tagName !== expected.tagName) {
+                            idCollision = true;
+                            break;
+                        }
+                        if (expected.fp) {
+                            var docFp = getGeometricFingerprint(el, pageNodeMap);
+                            if (docFp && docFp !== expected.fp) {
+                                idCollision = true;
+                                break;
+                            }
+                        }
                         matched.push(el);
                     }
                 }
             }
-            if (matched.length > 0) {
+            if (idCollision) {
+                matched = [];
+            } else if (matched.length > 0) {
                 matchMode = 'id';
             }
         }
 
         // Geometric fallback if ChemDraw re-numbered element IDs in selection.getCDXML()
-        if (matched.length === 0) {
-            var selectedFps = collectSelectedFingerprints(selectionCdxml);
-            if (selectedFps.size > 0) {
-                var docNodeMap = buildNodeCoordMap(doc);
-                var docPages = doc.getElementsByTagName('page');
-                for (var dp = 0; dp < docPages.length; dp++) {
-                    var docAll = docPages[dp].getElementsByTagName('*');
-                    for (var j = 0; j < docAll.length; j++) {
-                        var docEl = docAll[j];
-                        if (COLORABLE_TAGS.has(docEl.tagName)) {
-                            var docFp = getGeometricFingerprint(docEl, docNodeMap);
-                            if (docFp && selectedFps.has(docFp)) {
-                                matched.push(docEl);
-                            }
+        if (matched.length === 0 && selInfo.fps.size > 0) {
+            var docPages = doc.getElementsByTagName('page');
+            for (var dp = 0; dp < docPages.length; dp++) {
+                var docPageNodeMap = buildNodeCoordMap(docPages[dp]);
+                var docAll = docPages[dp].getElementsByTagName('*');
+                for (var j = 0; j < docAll.length; j++) {
+                    var docEl = docAll[j];
+                    if (COLORABLE_TAGS.has(docEl.tagName)) {
+                        var fpDoc = getGeometricFingerprint(docEl, docPageNodeMap);
+                        if (fpDoc && selInfo.fps.has(fpDoc)) {
+                            matched.push(docEl);
                         }
                     }
                 }
-                if (matched.length > 0) {
-                    matchMode = 'geometry';
-                }
+            }
+            if (matched.length > 0) {
+                matchMode = 'geometry';
             }
         }
 
         return {
             elements: matched,
-            selectedIdCount: selectedIds.size,
+            selectedIdCount: selInfo.idCount,
             matchMode: matchMode
         };
     }

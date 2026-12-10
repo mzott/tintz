@@ -37,7 +37,9 @@
         savedSwatches: [],
         docColors: [],
         selectionCount: 0,
-        draggingSV: false
+        draggingSV: false,
+        mutationInFlight: false,
+        eyedropperInFlight: false
     };
 
     var els = {};
@@ -201,8 +203,10 @@
     }
 
     function setColorFromHsv(h, s, v) {
+        var hNum = Number(h);
+        var safeH = Number.isFinite(hNum) ? (((hNum % 360) + 360) % 360) : state.hsv.h;
         state.hsv = {
-            h: ((Number(h) % 360) + 360) % 360,
+            h: safeH,
             s: ColorMath.clamp(Number(s), 0, 100),
             v: ColorMath.clamp(Number(v), 0, 100)
         };
@@ -465,21 +469,29 @@
         }
     }
 
+    function safeDecodeURIComponent(str) {
+        try {
+            return decodeURIComponent(str);
+        } catch (err) {
+            return str;
+        }
+    }
+
     function parseScrollCallbackPayload(payload) {
         var text = typeof payload === 'string' ? payload : '';
         if (!text && payload && typeof payload === 'object') {
             return {
-                hwnd: payload.hwnd ? String(payload.hwnd) : '0',
+                hwnd: payload.hwnd ? String(payload.hwnd).replace(/\/+$/, '') : '0',
                 vx: Number(payload.vx) || 0,
                 vy: Number(payload.vy) || 0,
-                vc: payload.vc ? String(payload.vc) : '0',
-                hc: payload.hc ? String(payload.hc) : '0'
+                vc: payload.vc ? String(payload.vc).replace(/\/+$/, '') : '0',
+                hc: payload.hc ? String(payload.hc).replace(/\/+$/, '') : '0'
             };
         }
         if (!text) return null;
         var getField = function (name) {
             var m = text.match(new RegExp('(?:^|[?&#])' + name + '=([^&#]+)', 'i'));
-            return m ? decodeURIComponent(m[1]) : '';
+            return m ? safeDecodeURIComponent(m[1]).replace(/\/+$/, '') : '';
         };
         var hwnd = getField('hwnd');
         if (!hwnd) return null;
@@ -509,8 +521,22 @@
     }
 
     function replaceActiveDocumentWithScrollPreserve(originalCdxml, updatedCdxml, onSuccess, onError) {
+        if (state.mutationInFlight) {
+            setStatus('Previous update still in progress — please wait a moment.', 'warn');
+            return;
+        }
+        state.mutationInFlight = true;
+
         var runReplace = function (scrollSnap) {
             try {
+                // Guard against cross-document switch or concurrent edits during async save-scroll
+                var currentCdxml = ChemDrawAPI.activeDocument.getCDXML();
+                if (currentCdxml !== originalCdxml) {
+                    refreshDocumentState();
+                    setStatus('Document changed before update completed — click again to apply.', 'warn');
+                    return;
+                }
+
                 replaceActiveDocumentSafely(originalCdxml, updatedCdxml);
                 tryClearDocumentSelection();
                 refreshDocumentState();
@@ -518,7 +544,7 @@
                     onSuccess();
                 }
                 if (scrollSnap && scrollSnap.hwnd && scrollSnap.hwnd !== '0' &&
-                    (scrollSnap.vx > 0 || scrollSnap.vy > 0)) {
+                    (scrollSnap.vx !== 0 || scrollSnap.vy !== 0)) {
                     setTimeout(function () {
                         try {
                             var restoreUrl = 'chemdraw-colorpicker://restore-scroll' +
@@ -537,6 +563,8 @@
                 if (typeof onError === 'function') {
                     onError(err);
                 }
+            } finally {
+                state.mutationInFlight = false;
             }
         };
 
@@ -706,10 +734,17 @@
                     writeCdxmlToActiveDocument(tableOnly.cdxml);
                     refreshDocumentState();
                 }
-                setStatus(
-                    'Added ' + hex + ' to Custom Colors (slot #' + result.colorIndex + '). Pick it from ChemDraw\'s Color menu to apply.',
-                    'warn'
-                );
+                if (docHasHex(hex)) {
+                    setStatus(
+                        'Added ' + hex + ' to Custom Colors (slot #' + result.colorIndex + '). Pick it from ChemDraw\'s Color menu to apply.',
+                        'warn'
+                    );
+                } else {
+                    setStatus(
+                        'Could not match selected elements and ChemDraw pruned unreferenced ' + hex + '.',
+                        'warn'
+                    );
+                }
             }
         } catch (err) {
             setStatus('Could not apply color: ' + err.message, 'error');
@@ -861,29 +896,28 @@
     function parseEyedropperCallbackPayload(payload) {
         if (payload && typeof payload === 'object') {
             if (payload.color) {
-                return { color: String(payload.color) };
+                return { color: String(payload.color).replace(/\/+$/, '') };
             }
             if (payload.cancelled) {
                 return { cancelled: true };
             }
             if (payload.error) {
-                return { error: String(payload.error) };
+                return { error: String(payload.error).replace(/\/+$/, '') };
             }
         }
         var text = typeof payload === 'string' ? payload : '';
         if (!text) return null;
 
-        var colorMatch = text.match(/(?:^|[?&#])color=%23?([0-9a-fA-F]{6})(?:&|$)/i) ||
-            text.match(/(?:^|[?&#])color=#?([0-9a-fA-F]{6})(?:&|$)/i);
+        var colorMatch = text.match(/(?:^|[?&#])color=(?:%23|#)?([0-9a-fA-F]{6})(?:\/)*(?:&|$)/i);
         if (colorMatch) {
             return { color: '#' + colorMatch[1].toUpperCase() };
         }
-        if (/(?:^|[?&#])cancelled=1(?:&|$)/i.test(text)) {
+        if (/(?:^|[?&#])cancelled=1(?:\/)*(?:&|$)/i.test(text)) {
             return { cancelled: true };
         }
-        var errMatch = text.match(/(?:^|[?&#])error=([^&]+)/i);
+        var errMatch = text.match(/(?:^|[?&#])error=([^&#]+)/i);
         if (errMatch) {
-            return { error: decodeURIComponent(errMatch[1]) };
+            return { error: safeDecodeURIComponent(errMatch[1]).replace(/\/+$/, '') };
         }
         return null;
     }
@@ -893,15 +927,35 @@
             typeof ChemDrawAPI.registerURLTriggeredCallback !== 'function') {
             return false;
         }
-        try {
-            var callbackKey = ChemDrawAPI.registerURLTriggeredCallback(function (payload) {
-                try {
-                    if (ChemDrawAPI.handlers) {
-                        delete ChemDrawAPI.handlers['ChemDrawAPI.events.callback.' + callbackKey];
-                    }
-                } catch (cleanupErr) {
-                    // Non-fatal handler cleanup failure
+        if (state.eyedropperInFlight) {
+            setStatus('Screen eyedropper is already active (Esc or right-click to cancel).', '');
+            return true;
+        }
+        state.eyedropperInFlight = true;
+        var finished = false;
+        var callbackKey = null;
+        var safetyTimer = null;
+
+        var cleanup = function () {
+            if (finished) return;
+            finished = true;
+            state.eyedropperInFlight = false;
+            if (safetyTimer !== null) {
+                clearTimeout(safetyTimer);
+                safetyTimer = null;
+            }
+            try {
+                if (callbackKey && ChemDrawAPI.handlers) {
+                    delete ChemDrawAPI.handlers['ChemDrawAPI.events.callback.' + callbackKey];
                 }
+            } catch (cleanupErr) {
+                // Non-fatal handler cleanup failure
+            }
+        };
+
+        try {
+            callbackKey = ChemDrawAPI.registerURLTriggeredCallback(function (payload) {
+                cleanup();
                 var parsedPayload = parseEyedropperCallbackPayload(payload);
                 if (!parsedPayload) {
                     setStatus('Screen eyedropper returned an unexpected response.', 'warn');
@@ -923,6 +977,13 @@
                     setStatus('Picked ' + hex + ' from screen.', 'success');
                 }
             });
+            // Safety unlock if protocol handler never responds (e.g., user dismissed Windows prompt)
+            safetyTimer = setTimeout(function () {
+                if (!finished) {
+                    cleanup();
+                    setStatus('Screen eyedropper timed out. Re-run install.bat if the loupe did not appear.', 'warn');
+                }
+            }, 60000);
             setStatus('Click anywhere on your screen to pick a color (Esc or right-click to cancel)...', '');
             // Note: ChemDrawAPI.openURLInDefaultBrowser() enforces URLBase::IsWebURL() (http/https only)
             // and throws "The URL is invalid" for custom URI schemes. Calling window.open() inside
@@ -931,6 +992,7 @@
             window.open('chemdraw-colorpicker://pick?state=' + encodeURIComponent(callbackKey), '_blank');
             return true;
         } catch (err) {
+            cleanup();
             return false;
         }
     }
@@ -1009,6 +1071,7 @@
 
     function handleSVPointer(ev) {
         var rect = els.svContainer.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return;
         var x = ColorMath.clamp(ev.clientX - rect.left, 0, rect.width);
         var y = ColorMath.clamp(ev.clientY - rect.top, 0, rect.height);
         var s = (x / rect.width) * 100;
@@ -1102,7 +1165,8 @@
         els.hexInput.addEventListener('blur', function () {
             var parsed = ColorMath.parseHex(els.hexInput.value);
             if (parsed) {
-                setColorFromRgb(parsed.r, parsed.g, parsed.b, { recordPrev: true });
+                var changed = parsed.r !== state.rgb.r || parsed.g !== state.rgb.g || parsed.b !== state.rgb.b;
+                setColorFromRgb(parsed.r, parsed.g, parsed.b, { recordPrev: changed });
             } else {
                 els.hexInput.value = ColorMath.rgbToHex(state.rgb.r, state.rgb.g, state.rgb.b);
                 els.hexInput.classList.remove('invalid');
