@@ -641,6 +641,29 @@ details.section-card summary::-webkit-details-marker {
     color: var(--text);
 }
 
+.footer-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: 0 2px;
+}
+
+.scroll-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--text-muted);
+    cursor: pointer;
+    user-select: none;
+}
+
+.scroll-toggle input[type="checkbox"] {
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
 /* Status Toast Bar */
 .status-bar {
     font-size: 12px;

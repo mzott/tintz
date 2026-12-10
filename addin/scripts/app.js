@@ -3,6 +3,7 @@
     'use strict';
 
     var STORAGE_KEY = 'chemdraw_color_picker_saved_swatches_v1';
+    var PRESERVE_SCROLL_KEY = 'chemdraw_color_picker_preserve_scroll_v1';
 
     var DEFAULT_SAVED_SWATCHES = [
         '#004488',
@@ -39,7 +40,8 @@
         selectionCount: 0,
         draggingSV: false,
         mutationInFlight: false,
-        eyedropperInFlight: false
+        eyedropperInFlight: false,
+        preserveScroll: false
     };
 
     var els = {};
@@ -520,25 +522,110 @@
         }
     }
 
+    function loadPreserveScrollPref() {
+        try {
+            var stored = window.localStorage.getItem(PRESERVE_SCROLL_KEY);
+            if (stored === '1') return true;
+            if (stored === '0') return false;
+        } catch (err) {
+            // Fall through to detected ChemDraw version default
+        }
+        return Boolean(window.TintZEnv && window.TintZEnv.defaultPreserveScroll === true);
+    }
+
+    function savePreserveScrollPref(enabled) {
+        try {
+            window.localStorage.setItem(PRESERVE_SCROLL_KEY, enabled ? '1' : '0');
+        } catch (err) {
+            // Ignore storage errors
+        }
+    }
+
     function replaceActiveDocumentWithScrollPreserve(originalCdxml, updatedCdxml, onSuccess, onError) {
         if (state.mutationInFlight) {
             setStatus('Previous update still in progress — please wait a moment.', 'warn');
             return;
         }
         state.mutationInFlight = true;
+
+        var runReplace = function (scrollSnap) {
+            try {
+                if (scrollSnap !== undefined && scrollSnap !== null) {
+                    var currentCdxml = ChemDrawAPI.activeDocument.getCDXML();
+                    if (currentCdxml !== originalCdxml) {
+                        refreshDocumentState();
+                        setStatus('Document changed before update completed — click again to apply.', 'warn');
+                        return;
+                    }
+                }
+                replaceActiveDocumentSafely(originalCdxml, updatedCdxml);
+                tryClearDocumentSelection();
+                refreshDocumentState();
+                if (typeof onSuccess === 'function') {
+                    onSuccess();
+                }
+                if (scrollSnap && scrollSnap.hwnd && scrollSnap.hwnd !== '0' &&
+                    (scrollSnap.vx !== 0 || scrollSnap.vy !== 0)) {
+                    setTimeout(function () {
+                        try {
+                            var restoreUrl = 'chemdraw-colorpicker://restore-scroll' +
+                                '?hwnd=' + encodeURIComponent(scrollSnap.hwnd) +
+                                '&vx=' + encodeURIComponent(String(scrollSnap.vx)) +
+                                '&vy=' + encodeURIComponent(String(scrollSnap.vy)) +
+                                '&vc=' + encodeURIComponent(scrollSnap.vc || '0') +
+                                '&hc=' + encodeURIComponent(scrollSnap.hc || '0');
+                            window.open(restoreUrl, '_blank');
+                        } catch (restoreErr) {
+                            // Non-fatal
+                        }
+                    }, 45);
+                }
+            } catch (err) {
+                if (typeof onError === 'function') {
+                    onError(err);
+                }
+            } finally {
+                state.mutationInFlight = false;
+            }
+        };
+
+        if (!state.preserveScroll || !hasChemDraw() ||
+            typeof ChemDrawAPI.registerURLTriggeredCallback !== 'function') {
+            runReplace(null);
+            return;
+        }
+
+        var completed = false;
+        var callbackKey = null;
+        var timer = null;
+
+        var finish = function (snap) {
+            if (completed) return;
+            completed = true;
+            if (timer !== null) {
+                clearTimeout(timer);
+                timer = null;
+            }
+            try {
+                if (callbackKey && ChemDrawAPI.handlers) {
+                    delete ChemDrawAPI.handlers['ChemDrawAPI.events.callback.' + callbackKey];
+                }
+            } catch (cleanupErr) {
+                // Non-fatal
+            }
+            runReplace(snap);
+        };
+
         try {
-            replaceActiveDocumentSafely(originalCdxml, updatedCdxml);
-            tryClearDocumentSelection();
-            refreshDocumentState();
-            if (typeof onSuccess === 'function') {
-                onSuccess();
-            }
+            callbackKey = ChemDrawAPI.registerURLTriggeredCallback(function (payload) {
+                finish(parseScrollCallbackPayload(payload));
+            });
+            timer = setTimeout(function () {
+                finish(null);
+            }, 450);
+            window.open('chemdraw-colorpicker://save-scroll?state=' + encodeURIComponent(callbackKey), '_blank');
         } catch (err) {
-            if (typeof onError === 'function') {
-                onError(err);
-            }
-        } finally {
-            state.mutationInFlight = false;
+            finish(null);
         }
     }
 
@@ -1186,6 +1273,18 @@
         els.addAllSavedBtn.addEventListener('click', function () {
             addHexListToDocument(state.savedSwatches, 'My Saved Swatches');
         });
+        if (els.preserveScrollToggle) {
+            els.preserveScrollToggle.addEventListener('change', function () {
+                state.preserveScroll = Boolean(els.preserveScrollToggle.checked);
+                savePreserveScrollPref(state.preserveScroll);
+                setStatus(
+                    state.preserveScroll
+                        ? 'Scroll preservation enabled (Win32 helper).'
+                        : 'Scroll preservation disabled.',
+                    ''
+                );
+            });
+        }
 
         var presetsDetails = document.getElementById('presetsSection');
         if (presetsDetails) {
@@ -1269,10 +1368,15 @@
             docSwatches: document.getElementById('docSwatches'),
             savedSwatches: document.getElementById('savedSwatches'),
             presetsContainer: document.getElementById('presetsContainer'),
+            preserveScrollToggle: document.getElementById('preserveScrollToggle'),
             statusBar: document.getElementById('statusBar')
         };
 
         state.savedSwatches = loadSavedSwatches();
+        state.preserveScroll = loadPreserveScrollPref();
+        if (els.preserveScrollToggle) {
+            els.preserveScrollToggle.checked = state.preserveScroll;
+        }
         bindEvents();
         renderSavedSwatches();
         renderPresets();

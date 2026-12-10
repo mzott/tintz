@@ -182,11 +182,18 @@
         </details>
 
         <!-- Status Bar -->
+        <div class="footer-row">
+            <label class="scroll-toggle" title="Preserve ChemDraw document scroll position via Win32 helper (recommended on ChemDraw 23; leave off on ChemDraw 25 if WebView2 prompts)">
+                <input id="preserveScrollToggle" type="checkbox">
+                <span>Keep scroll (CD 23)</span>
+            </label>
+        </div>
         <div id="statusBar" class="status-bar" role="status" aria-live="polite">
             Ready. Pick any color or click "Pick Screen Color".
         </div>
     </div>
 
+    <script src="scripts/env-config.js"></script>
     <script src="scripts/color-math.js"></script>
     <script src="scripts/cdxml-color.js"></script>
     <script src="scripts/app.js"></script>
