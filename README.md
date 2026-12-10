@@ -24,20 +24,31 @@ A macOS-style floating **Color Picker, Screen Eyedropper, and Palette Manager** 
 - **Non-Modal Floating Panel**: Docks or floats alongside your ChemDraw canvas (`isModalDialog: false`) and tracks selection counts live.
 - **Persistent Saved Swatches & Scientific Palettes**: Persistent `localStorage` swatches plus one-click **Paul Tol Medium-Contrast**, **Okabe-Ito (Colorblind-Safe)**, and **Publication Accents** palettes.
 
-## Installation
-Run the included PowerShell installer:
-```powershell
-.\install.ps1
-```
-Restart ChemDraw, then launch **Add-ins -> Color Picker** (or click the **Color Picker** icon on the **Add-ins** toolbar).
+## Installation (No Coding Experience Needed)
 
-> **Note:** Inside ChemDraw, the installed Add-in menu item and toolbar icon intentionally remain **`Color Picker`** (`addin/chemdraw-addin-metadata.json`).
+1. **Download the ZIP:** Click the green **`<> Code`** button near the top-right of this GitHub page, then click **Download ZIP**.
+2. **Unzip the folder:** Open your **Downloads** folder, right-click `tintZ-main.zip`, click **Extract All...**, and click **Extract**.
+3. **Run the installer:** Open the extracted `tintZ-main` folder and **double-click `install.bat`**.
+   - *(If Windows shows a "Windows protected your PC" pop-up, click **More info** → **Run anyway**.)*
+   - Wait until you see **`Successfully installed`**, then press any key to close the window.
+4. **Open in ChemDraw:** Close and reopen **ChemDraw**, then click **Add-ins → Color Picker** in the top menu bar.
+
+<details>
+<summary>Alternative: Install via PowerShell / Git</summary>
+
+```powershell
+git clone https://github.com/mzott/tintZ.git
+cd tintZ
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+*(Using `-ExecutionPolicy Bypass` avoids Windows PowerShell's default `running scripts is disabled on this system` error.)*
+</details>
+
+> **Note:** Inside ChemDraw, the installed Add-in menu item intentionally appears as **`Color Picker`** (`addin/chemdraw-addin-metadata.json`).
 
 ## Uninstall
-```powershell
-.\uninstall.ps1
-```
-(Or remove it via **Add-ins -> Add-in Manager...** inside ChemDraw.)
+Double-click **`uninstall.bat`** in the extracted folder (or run `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1`), then restart ChemDraw.
 
 ## License
 [MIT License](LICENSE) — Copyright (c) 2026 Michael Zott
