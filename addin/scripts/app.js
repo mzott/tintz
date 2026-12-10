@@ -526,84 +526,19 @@
             return;
         }
         state.mutationInFlight = true;
-
-        var runReplace = function (scrollSnap) {
-            try {
-                // Guard against cross-document switch or concurrent edits during async save-scroll
-                var currentCdxml = ChemDrawAPI.activeDocument.getCDXML();
-                if (currentCdxml !== originalCdxml) {
-                    refreshDocumentState();
-                    setStatus('Document changed before update completed — click again to apply.', 'warn');
-                    return;
-                }
-
-                replaceActiveDocumentSafely(originalCdxml, updatedCdxml);
-                tryClearDocumentSelection();
-                refreshDocumentState();
-                if (typeof onSuccess === 'function') {
-                    onSuccess();
-                }
-                if (scrollSnap && scrollSnap.hwnd && scrollSnap.hwnd !== '0' &&
-                    (scrollSnap.vx !== 0 || scrollSnap.vy !== 0)) {
-                    setTimeout(function () {
-                        try {
-                            var restoreUrl = 'chemdraw-colorpicker://restore-scroll' +
-                                '?hwnd=' + encodeURIComponent(scrollSnap.hwnd) +
-                                '&vx=' + encodeURIComponent(String(scrollSnap.vx)) +
-                                '&vy=' + encodeURIComponent(String(scrollSnap.vy)) +
-                                '&vc=' + encodeURIComponent(scrollSnap.vc || '0') +
-                                '&hc=' + encodeURIComponent(scrollSnap.hc || '0');
-                            window.open(restoreUrl, '_blank');
-                        } catch (restoreErr) {
-                            // Non-fatal scroll restore failure
-                        }
-                    }, 45);
-                }
-            } catch (err) {
-                if (typeof onError === 'function') {
-                    onError(err);
-                }
-            } finally {
-                state.mutationInFlight = false;
-            }
-        };
-
-        if (!hasChemDraw() || typeof ChemDrawAPI.registerURLTriggeredCallback !== 'function') {
-            runReplace(null);
-            return;
-        }
-
-        var completed = false;
-        var callbackKey = null;
-        var timer = null;
-
-        var finish = function (snap) {
-            if (completed) return;
-            completed = true;
-            if (timer !== null) {
-                clearTimeout(timer);
-                timer = null;
-            }
-            try {
-                if (callbackKey && ChemDrawAPI.handlers) {
-                    delete ChemDrawAPI.handlers['ChemDrawAPI.events.callback.' + callbackKey];
-                }
-            } catch (cleanupErr) {
-                // Non-fatal
-            }
-            runReplace(snap);
-        };
-
         try {
-            callbackKey = ChemDrawAPI.registerURLTriggeredCallback(function (payload) {
-                finish(parseScrollCallbackPayload(payload));
-            });
-            timer = setTimeout(function () {
-                finish(null);
-            }, 450);
-            window.open('chemdraw-colorpicker://save-scroll?state=' + encodeURIComponent(callbackKey), '_blank');
+            replaceActiveDocumentSafely(originalCdxml, updatedCdxml);
+            tryClearDocumentSelection();
+            refreshDocumentState();
+            if (typeof onSuccess === 'function') {
+                onSuccess();
+            }
         } catch (err) {
-            finish(null);
+            if (typeof onError === 'function') {
+                onError(err);
+            }
+        } finally {
+            state.mutationInFlight = false;
         }
     }
 
