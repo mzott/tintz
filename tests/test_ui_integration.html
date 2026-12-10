@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>UI Integration Test — ChemDraw Color Picker</title>
+</head>
+<body>
+    <pre id="results">Running...</pre>
+    <iframe id="addinFrame" src="../addin/main.html" width="400" height="700"></iframe>
+    <script>
+    (function () {
+        'use strict';
+
+        var docState =
+            '<?xml version="1.0" encoding="UTF-8" ?>\n' +
+            '<!DOCTYPE CDXML SYSTEM "https://static.chemistry.revvitycloud.com/cdxml/CDXML.dtd" >\n' +
+            '<CDXML CreationProgram="ChemDraw 23.1.2" color="0" bgcolor="1">' +
+            '<colortable>' +
+            '<color r="1" g="1" b="1"/>' +
+            '<color r="0" g="0" b="0"/>' +
+            '<color r="1" g="0" b="0"/>' +
+            '<color r="1" g="1" b="0"/>' +
+            '<color r="0" g="1" b="0"/>' +
+            '<color r="0" g="1" b="1"/>' +
+            '<color r="0" g="0" b="1"/>' +
+            '<color r="1" g="0" b="1"/>' +
+            '</colortable>' +
+            '<page id="1"><fragment id="10"><n id="11" p="100 100"/><b id="14" B="11" E="12"/></fragment></page>' +
+            '</CDXML>';
+
+        var selState =
+            '<CDXML><page id="1"><fragment id="10"><b id="14" B="11" E="12"/></fragment></page></CDXML>';
+
+        var selectionListeners = [];
+        var clearCalls = 0;
+        var addCDXMLCalls = 0;
+        var addCDXMLIgnoringSettingsCalls = 0;
+        var simulatePruneUnreferenced = false;
+        var copiedText = null;
+        var urlCallbacks = {};
+        var lastOpenedUrl = null;
+        var callbackSeq = 0;
+
+        var frame = document.getElementById('addinFrame');
+
+        frame.addEventListener('load', function () {
+            var win = frame.contentWindow;
+            var doc = frame.contentDocument;
+            var passed = 0;
+            var failed = 0;
+            var logs = [];
+
+            function assert(cond, msg) {
+                if (!cond) throw new Error('Assertion failed: ' + msg);
+            }
+            function test(name, fn) {
+                try {
+                    fn();
+                    passed++;
+                    logs.push('PASS: ' + name);
+                } catch (err) {
+                    failed++;
+                    logs.push('FAIL: ' + name + ' -> ' + err.message);
+                }
+            }
+
+            // Faithful ChemDraw 23.1.2 Windows mock:
+            // - selection.numberOfObjects() throws (missing on ChemDrawAddInAPI.Selection CLR object)
+            // - openURLInDefaultBrowser() enforces URLBase::IsWebURL() (http/https only)
+            // - window.open() triggers ChemDrawWebBrowser.NewWindowRequested -> Process.Start(e.Uri); e.Handled = true;
+            // - HandleURLSignal() parses ONLY the URL #fragment (URL::GetFragment -> ParseAsQuery) for state=...
+            win.open = function (url) {
+                lastOpenedUrl = url;
+                return null; // WebView2 returns null when e.Handled = true
+            };
+
+            function dispatchChemDrawCallbackUrl(url) {
+                var hashIdx = url.indexOf('#');
+                if (hashIdx === -1) return false; // HandleURLSignal ignores URLs without #fragment
+                var frag = url.slice(hashIdx + 1);
+                var m = frag.match(/(?:^|&)state=([^&]+)/);
+                if (!m) return false;
+                var key = decodeURIComponent(m[1]);
+                var fn = urlCallbacks[key];
+                if (typeof fn !== 'function') return false;
+                fn(url);
+                return true;
+            }
+
+            win.ChemDrawAPI = {
+                version: '1.0',
+                copyToClipboard: function (txt) { copiedText = txt; },
+                handlers: {},
+                registerURLTriggeredCallback: function (fn) {
+                    var key = 'cb_' + (++callbackSeq);
+                    urlCallbacks[key] = fn;
+                    win.ChemDrawAPI.handlers['ChemDrawAPI.events.callback.' + key] = [fn];
+                    return key;
+                },
+                openURLInDefaultBrowser: function (url) {
+                    if (!/^https?:\/\//i.test(String(url || ''))) {
+                        throw new Error('The URL is invalid');
+                    }
+                    lastOpenedUrl = url;
+                },
+                window: {
+                    close: function () {},
+                    resizeTo: function () {},
+                    setDefaultSize: function () {},
+                    onClose: function () {}
+                },
+                activeDocument: {
+                    clear: function () { clearCalls++; docState = ''; },
+                    getCDXML: function () { return docState; },
+                    addCDXML: function (xml) {
+                        addCDXMLCalls++;
+                        var p = new DOMParser();
+                        var incoming = p.parseFromString(xml, 'application/xml');
+                        if (simulatePruneUnreferenced) {
+                            var ct = incoming.getElementsByTagName('colortable')[0];
+                            if (ct) {
+                                var cs = ct.getElementsByTagName('color');
+                                while (cs.length > 8) {
+                                    ct.removeChild(cs[cs.length - 1]);
+                                }
+                            }
+                        }
+                        if (!docState) {
+                            docState = new XMLSerializer().serializeToString(incoming);
+                            return;
+                        }
+                        // Merge incoming <colortable> into existing docState without wiping objects
+                        var cur = p.parseFromString(docState, 'application/xml');
+                        var inCt = incoming.getElementsByTagName('colortable')[0];
+                        if (inCt) {
+                            var curCt = cur.getElementsByTagName('colortable')[0];
+                            var imported = cur.importNode(inCt, true);
+                            if (curCt && curCt.parentNode) {
+                                curCt.parentNode.replaceChild(imported, curCt);
+                            } else {
+                                cur.documentElement.insertBefore(imported, cur.documentElement.firstChild);
+                            }
+                        }
+                        docState = new XMLSerializer().serializeToString(cur);
+                    },
+                    addCDXMLIgnoringSettings: function (xml) {
+                        addCDXMLIgnoringSettingsCalls++;
+                        // Ignore empty-page deselection helper when docState already has content
+                        if (!docState) {
+                            docState = xml;
+                        }
+                    },
+                    selection: {
+                        isEmpty: function () { return false; },
+                        numberOfObjects: function () {
+                            throw new TypeError('_chemDrawAPIPrivate.getActiveDocument().getSelection().numberOfObjects is not a function');
+                        },
+                        getCDXML: function () { return selState; },
+                        onChange: function (fn) { selectionListeners.push(fn); }
+                    }
+                }
+            };
+
+            test('UI loads with all expected controls', function () {
+                assert(doc.getElementById('eyedropperBtn'), 'eyedropperBtn present');
+                assert(doc.getElementById('hexInput'), 'hexInput present');
+                assert(doc.getElementById('addToDocBtn'), 'addToDocBtn present');
+                assert(doc.getElementById('applySelectionBtn'), 'applySelectionBtn present');
+                assert(doc.getElementById('svCanvas'), 'svCanvas present');
+            });
+
+            test('Selection count and Apply button work even when selection.numberOfObjects() throws (ChemDraw 23.1.2 Windows)', function () {
+                doc.getElementById('refreshDocBtn').click();
+                assert(doc.getElementById('selectionBadge').textContent === '1', 'Selection badge falls back to CDXML count (1), got: ' + doc.getElementById('selectionBadge').textContent);
+                assert(!doc.getElementById('applySelectionBtn').disabled, 'Apply to Selection button MUST be enabled');
+            });
+
+            test('Typing Hex updates RGB/HSL/CMYK and adds to ChemDraw Custom Colors via addCDXML()', function () {
+                var hexInput = doc.getElementById('hexInput');
+                hexInput.value = '#994455';
+                hexInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+                assert(doc.getElementById('rgbRNum').value === '153', 'R updated to 153');
+                assert(doc.getElementById('rgbGNum').value === '68', 'G updated to 68');
+                assert(doc.getElementById('rgbBNum').value === '85', 'B updated to 85');
+
+                doc.getElementById('addToDocBtn').click();
+                assert(clearCalls === 0, 'Non-destructive <colortable> merge did not call clear()');
+                assert(addCDXMLCalls === 1, 'Used addCDXML() to preserve <colortable> document setting');
+                assert(addCDXMLIgnoringSettingsCalls === 0, 'Did not use addCDXMLIgnoringSettings()');
+                assert(docState.indexOf('r="0.6"') !== -1, 'New color #994455 added to CDXML colortable');
+                assert(doc.getElementById('docSwatches').querySelectorAll('.swatch').length === 1, 'Document custom swatch rendered');
+            });
+
+            test('Adding same color again deduplicates without rewriting document', function () {
+                var beforeClears = clearCalls;
+                doc.getElementById('addToDocBtn').click();
+                assert(clearCalls === beforeClears, 'No redundant clear/rewrite on duplicate color');
+                assert(doc.getElementById('statusBar').textContent.indexOf('already') !== -1, 'Status reports already present');
+            });
+
+            test('Apply to Selection recolors selected bond id=14 in CDXML', function () {
+                var hexInput = doc.getElementById('hexInput');
+                hexInput.value = '#004488';
+                hexInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+                doc.getElementById('refreshDocBtn').click();
+                assert(!doc.getElementById('applySelectionBtn').disabled, 'Apply button enabled when selection non-empty');
+
+                doc.getElementById('applySelectionBtn').click();
+                assert(docState.indexOf('id="14"') !== -1 && docState.indexOf('color="11"') !== -1, 'Selected bond recolored to slot 11');
+            });
+
+            test('Reports honest warning if ChemDraw prunes unreferenced custom color', function () {
+                simulatePruneUnreferenced = true;
+                var hexInput = doc.getElementById('hexInput');
+                hexInput.value = '#123456';
+                hexInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+                doc.getElementById('addToDocBtn').click();
+                simulatePruneUnreferenced = false;
+                var statusEl = doc.getElementById('statusBar');
+                assert(statusEl.className.indexOf('warn') !== -1, 'Status level should be warn when pruned');
+                assert(statusEl.textContent.indexOf('pruned') !== -1, 'Status should honestly report pruning');
+            });
+
+            test('Number input is not overwritten mid-edit while focused, and normalizes on blur', function () {
+                var rNum = doc.getElementById('rgbRNum');
+                rNum.focus();
+                rNum.value = '';
+                rNum.dispatchEvent(new win.Event('input', { bubbles: true }));
+                assert(rNum.value === '', 'Empty focused number input not clobbered mid-edit');
+                rNum.value = '200';
+                rNum.dispatchEvent(new win.Event('input', { bubbles: true }));
+                assert(doc.getElementById('rgbR').value === '200', 'Slider synced to 200');
+                rNum.blur();
+                assert(rNum.value === '200', 'Value preserved on blur');
+            });
+
+            test('HSL hue slider does not snap to 0 at achromatic colors (L=0)', function () {
+                var hexInput = doc.getElementById('hexInput');
+                hexInput.value = '#000000';
+                hexInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+                var hslH = doc.getElementById('hslH');
+                hslH.value = '180';
+                hslH.dispatchEvent(new win.Event('input', { bubbles: true }));
+                assert(doc.getElementById('hslH').value === '180', 'HSL H preserved at 180 when L=0, got: ' + doc.getElementById('hslH').value);
+            });
+
+            test('Copy Hex uses ChemDrawAPI.copyToClipboard', function () {
+                var hexInput = doc.getElementById('hexInput');
+                hexInput.value = '#004488';
+                hexInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+                doc.getElementById('copyHexBtn').click();
+                assert(copiedText === '#004488', 'Copied #004488 via ChemDrawAPI');
+            });
+
+            test('Pick Screen Color uses window.open() + #fragment URL callback (faithful to ChemDraw 23.1.2)', function () {
+                lastOpenedUrl = null;
+                doc.getElementById('eyedropperBtn').click();
+                assert(lastOpenedUrl && lastOpenedUrl.indexOf('chemdraw-colorpicker://pick?state=cb_') === 0,
+                    'Expected chemdraw-colorpicker:// URL via window.open, got: ' + lastOpenedUrl);
+                var key = lastOpenedUrl.split('state=')[1];
+                // Query-only URL (?state=...) must NOT trigger HandleURLSignal
+                assert(!dispatchChemDrawCallbackUrl('com.revvity.chemdraw.addin:///?state=' + key + '&color=EECC66'),
+                    'Query-only callback URL without #fragment should not be dispatched by HandleURLSignal');
+                // Fragment URL (#state=...) MUST trigger HandleURLSignal and update picker
+                assert(dispatchChemDrawCallbackUrl('com.revvity.chemdraw.addin://callback#state=' + key + '&color=EECC66'),
+                    'Fragment callback URL dispatched');
+                assert(doc.getElementById('hexInput').value === '#EECC66', 'Hex updated to #EECC66 from native eyedropper');
+                assert(doc.getElementById('statusBar').textContent.indexOf('#EECC66') !== -1, 'Status reports picked #EECC66');
+                assert(!win.ChemDrawAPI.handlers['ChemDrawAPI.events.callback.' + key], 'Callback handler cleaned up after firing');
+
+                // Simulate cancellation callback via #fragment
+                doc.getElementById('eyedropperBtn').click();
+                var key2 = lastOpenedUrl.split('state=')[1];
+                assert(dispatchChemDrawCallbackUrl('com.revvity.chemdraw.addin://callback#state=' + key2 + '&cancelled=1'),
+                    'Cancellation fragment callback dispatched');
+                assert(doc.getElementById('statusBar').textContent.indexOf('cancelled') !== -1, 'Status reports cancelled');
+            });
+
+            test('Highlight and Clear Highlight buttons update highlightColor in CDXML', function () {
+                var hexInput = doc.getElementById('hexInput');
+                hexInput.value = '#EECC66';
+                hexInput.dispatchEvent(new win.Event('input', { bubbles: true }));
+                doc.getElementById('refreshDocBtn').click();
+                doc.getElementById('applyHighlightBtn').click();
+                assert(docState.indexOf('highlightColor=') !== -1, 'highlightColor added to selected bond');
+                doc.getElementById('clearHighlightBtn').click();
+                assert(docState.indexOf('highlightColor=') === -1, 'highlightColor removed from selected bond');
+            });
+
+            document.getElementById('results').textContent =
+                logs.join('\n') + '\n\nSUMMARY: ' + passed + ' passed, ' + failed + ' failed';
+        });
+    })();
+    </script>
+</body>
+</html>

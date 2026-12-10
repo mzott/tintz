@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Color Picker</title>
+    <link rel="stylesheet" href="styles/picker.css">
+</head>
+<body>
+    <div id="app">
+        <!-- Top Preview + Screen Eyedropper + Native OS Picker -->
+        <div class="top-bar">
+            <div class="swatch-compare" title="Left: previous color (click to revert) | Right: current color">
+                <div id="prevSwatch" title="Click to revert to previous color"></div>
+                <div id="currentSwatch" title="Current selected color"></div>
+            </div>
+
+            <button id="eyedropperBtn" type="button" class="eyedropper-btn" title="Pick any color from anywhere on your screen (Windows Eyedropper)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2 22l1-1h3l9-9"/>
+                    <path d="M3 21v-3l9-9"/>
+                    <path d="M15 6l3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3L15 6z"/>
+                </svg>
+                <span>Pick Screen Color</span>
+            </button>
+
+            <div class="native-picker-wrap" title="Open system color dialog (includes built-in eyedropper)">
+                <div class="native-picker-btn" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="9"/>
+                        <circle cx="9.5" cy="9.5" r="1.2" fill="currentColor"/>
+                        <circle cx="14.5" cy="9.5" r="1.2" fill="currentColor"/>
+                        <circle cx="8.5" cy="14" r="1.2" fill="currentColor"/>
+                        <circle cx="15" cy="14.5" r="1.8" fill="currentColor"/>
+                    </svg>
+                </div>
+                <input id="nativeColorInput" type="color" value="#004488" aria-label="System color picker">
+            </div>
+        </div>
+
+        <!-- 2D Color Spectrum + Hue + Hex + Color Space Sliders -->
+        <div class="picker-card">
+            <div id="svContainer" class="sv-container">
+                <canvas id="svCanvas" width="320" height="152"></canvas>
+                <div id="svCrosshair"></div>
+            </div>
+
+            <div class="hue-row">
+                <input id="hueSlider" type="range" min="0" max="360" step="1" value="210" aria-label="Hue">
+            </div>
+
+            <div class="hex-row">
+                <span class="hex-label">HEX</span>
+                <input id="hexInput" type="text" class="hex-input" value="#004488" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Hex color code">
+                <button id="copyHexBtn" type="button" class="mini-btn" title="Copy Hex code to clipboard">Copy</button>
+            </div>
+
+            <div class="space-tabs" role="tablist">
+                <button type="button" class="space-tab active" data-space="rgb" role="tab" aria-selected="true">RGB</button>
+                <button type="button" class="space-tab" data-space="hsl" role="tab" aria-selected="false">HSL</button>
+                <button type="button" class="space-tab" data-space="cmyk" role="tab" aria-selected="false">CMYK</button>
+            </div>
+
+            <!-- RGB Panel -->
+            <div id="panel-rgb" class="channel-panel active">
+                <div class="channel-row">
+                    <label for="rgbR">R</label>
+                    <input id="rgbR" type="range" min="0" max="255" value="0">
+                    <input id="rgbRNum" type="number" min="0" max="255" value="0">
+                </div>
+                <div class="channel-row">
+                    <label for="rgbG">G</label>
+                    <input id="rgbG" type="range" min="0" max="255" value="68">
+                    <input id="rgbGNum" type="number" min="0" max="255" value="68">
+                </div>
+                <div class="channel-row">
+                    <label for="rgbB">B</label>
+                    <input id="rgbB" type="range" min="0" max="255" value="136">
+                    <input id="rgbBNum" type="number" min="0" max="255" value="136">
+                </div>
+            </div>
+
+            <!-- HSL Panel -->
+            <div id="panel-hsl" class="channel-panel">
+                <div class="channel-row">
+                    <label for="hslH">H</label>
+                    <input id="hslH" type="range" min="0" max="360" value="210">
+                    <input id="hslHNum" type="number" min="0" max="360" value="210">
+                </div>
+                <div class="channel-row">
+                    <label for="hslS">S</label>
+                    <input id="hslS" type="range" min="0" max="100" value="100">
+                    <input id="hslSNum" type="number" min="0" max="100" value="100">
+                </div>
+                <div class="channel-row">
+                    <label for="hslL">L</label>
+                    <input id="hslL" type="range" min="0" max="100" value="27">
+                    <input id="hslLNum" type="number" min="0" max="100" value="27">
+                </div>
+            </div>
+
+            <!-- CMYK Panel -->
+            <div id="panel-cmyk" class="channel-panel">
+                <div class="channel-row">
+                    <label for="cmykC">C</label>
+                    <input id="cmykC" type="range" min="0" max="100" value="100">
+                    <input id="cmykCNum" type="number" min="0" max="100" value="100">
+                </div>
+                <div class="channel-row">
+                    <label for="cmykM">M</label>
+                    <input id="cmykM" type="range" min="0" max="100" value="50">
+                    <input id="cmykMNum" type="number" min="0" max="100" value="50">
+                </div>
+                <div class="channel-row">
+                    <label for="cmykY">Y</label>
+                    <input id="cmykY" type="range" min="0" max="100" value="0">
+                    <input id="cmykYNum" type="number" min="0" max="100" value="0">
+                </div>
+                <div class="channel-row">
+                    <label for="cmykK">K</label>
+                    <input id="cmykK" type="range" min="0" max="100" value="47">
+                    <input id="cmykKNum" type="number" min="0" max="100" value="47">
+                </div>
+            </div>
+        </div>
+
+        <!-- Primary ChemDraw Actions -->
+        <div class="actions-bar">
+            <div class="actions-row">
+                <button id="addToDocBtn" type="button" class="btn-primary" title="Add this color to the active ChemDraw document's Color menu (Custom Colors)">
+                    <span>+ Add to Custom Colors</span>
+                </button>
+                <button id="saveSwatchBtn" type="button" class="btn-icon" title="Save to My Swatches (persists across ChemDraw sessions)">&#9734;</button>
+            </div>
+            <button id="applySelectionBtn" type="button" class="btn-secondary" title="Add color to Custom Colors and apply it directly to selected objects in ChemDraw">
+                <span>Apply to Selection</span>
+                <span id="selectionBadge" class="badge">0</span>
+            </button>
+            <div class="actions-row">
+                <div class="split-btn-group">
+                    <button id="applyHighlightBtn" type="button" class="btn-secondary split-main" title="Apply current color as Atom/Bond Highlight to selected objects">
+                        <span>Highlight</span>
+                    </button>
+                    <button id="clearHighlightBtn" type="button" class="btn-secondary split-clear" title="Remove Highlight from selected objects">&times;</button>
+                </div>
+                <div class="split-btn-group">
+                    <button id="applyRingFillBtn" type="button" class="btn-secondary split-main" title="Fill selected ring(s) with current color (Ring Fill)">
+                        <span>Ring Fill</span>
+                    </button>
+                    <button id="clearRingFillBtn" type="button" class="btn-secondary split-clear" title="Remove Ring Fill from selected ring(s)">&times;</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Active ChemDraw Document Colors -->
+        <div class="section-card">
+            <div class="section-header">
+                <span class="section-title">Document Custom Colors</span>
+                <button id="refreshDocBtn" type="button" class="link-btn" title="Reload colors from active ChemDraw document">Refresh</button>
+            </div>
+            <div id="docSwatches" class="swatch-grid">
+                <span class="empty-hint">No custom colors in this document yet.</span>
+            </div>
+        </div>
+
+        <!-- Persistent Personal Swatches -->
+        <div class="section-card">
+            <div class="section-header">
+                <span class="section-title">My Saved Swatches</span>
+                <button id="addAllSavedBtn" type="button" class="link-btn" title="Add all saved swatches to the active ChemDraw document's Color menu">Add All to Doc</button>
+            </div>
+            <div id="savedSwatches" class="swatch-grid"></div>
+        </div>
+
+        <!-- Collapsible Scientific Palettes -->
+        <details id="presetsSection" class="section-card">
+            <summary class="section-header">
+                <span class="section-title">&#9656; Scientific Palettes</span>
+                <span class="empty-hint">Click to expand</span>
+            </summary>
+            <div id="presetsContainer"></div>
+        </details>
+
+        <!-- Status Bar -->
+        <div id="statusBar" class="status-bar" role="status" aria-live="polite">
+            Ready. Pick any color or click "Pick Screen Color".
+        </div>
+    </div>
+
+    <script src="scripts/color-math.js"></script>
+    <script src="scripts/cdxml-color.js"></script>
+    <script src="scripts/app.js"></script>
+</body>
+</html>

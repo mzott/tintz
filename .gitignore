@@ -1,0 +1,24 @@
+# ChemDraw molecule files (keep user structures out of repo)
+*.cdxml
+*.cdx
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log
+
+# Demo generation intermediates
+demo/ui_*.png
+demo/_*.html
+demo/demo_loupe_preview.png
+
+# Agent metadata
+.agents/

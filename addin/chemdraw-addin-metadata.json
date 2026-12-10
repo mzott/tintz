@@ -1,0 +1,9 @@
+{
+    "description": "Color Picker and Screen Eyedropper for ChemDraw",
+    "version": "1.0",
+    "menuItemText": "Color Picker",
+    "minimumAPIVersion": "1.0",
+    "url": "main.html",
+    "canBeUninstalled": false,
+    "isModalDialog": false
+}

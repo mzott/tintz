@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>ChemDraw Color Picker — Automated Test Suite</title>
+</head>
+<body>
+    <pre id="results">Running...</pre>
+    <script src="../addin/scripts/color-math.js"></script>
+    <script src="../addin/scripts/cdxml-color.js"></script>
+    <script>
+    (function () {
+        'use strict';
+
+        var passed = 0;
+        var failed = 0;
+        var logs = [];
+
+        function assert(cond, msg) {
+            if (!cond) {
+                throw new Error('Assertion failed: ' + msg);
+            }
+        }
+
+        function assertEqual(actual, expected, msg) {
+            if (actual !== expected) {
+                throw new Error((msg || 'Mismatch') + ': expected ' + JSON.stringify(expected) + ', got ' + JSON.stringify(actual));
+            }
+        }
+
+        function test(name, fn) {
+            try {
+                fn();
+                passed++;
+                logs.push('PASS: ' + name);
+            } catch (err) {
+                failed++;
+                logs.push('FAIL: ' + name + ' -> ' + err.message);
+            }
+        }
+
+        var SAMPLE_CDXML =
+            '<?xml version="1.0" encoding="UTF-8" ?>\n' +
+            '<!DOCTYPE CDXML SYSTEM "https://static.chemistry.revvitycloud.com/cdxml/CDXML.dtd" >\n' +
+            '<CDXML CreationProgram="ChemDraw 23.1.2" color="0" bgcolor="1">' +
+            '<colortable>' +
+            '<color r="1" g="1" b="1"/>' +
+            '<color r="0" g="0" b="0"/>' +
+            '<color r="1" g="0" b="0"/>' +
+            '<color r="1" g="1" b="0"/>' +
+            '<color r="0" g="1" b="0"/>' +
+            '<color r="0" g="1" b="1"/>' +
+            '<color r="0" g="0" b="1"/>' +
+            '<color r="1" g="0" b="1"/>' +
+            '</colortable>' +
+            '<page id="1">' +
+            '<fragment id="10">' +
+            '<n id="11" p="100 100"/>' +
+            '<n id="12" p="130 100"><t id="13" p="130 100"><s font="3" size="10" color="0">OH</s></t></n>' +
+            '<b id="14" B="11" E="12"/>' +
+            '<n id="15" p="160 100" color="4"/>' +
+            '</fragment>' +
+            '<arrow id="20" Head3D="200 100 0" Tail3D="150 100 0"/>' +
+            '<graphic id="21" GraphicType="Oval"/>' +
+            '</page>' +
+            '</CDXML>';
+
+        // ---- ColorMath tests ----
+
+        test('parseHex handles 6-digit, 3-digit, no-#, whitespace, and invalid inputs', function () {
+            var c1 = ColorMath.parseHex('#004488');
+            assertEqual(c1.r, 0); assertEqual(c1.g, 68); assertEqual(c1.b, 136);
+
+            var c2 = ColorMath.parseHex('  eecc66 ');
+            assertEqual(c2.r, 238); assertEqual(c2.g, 204); assertEqual(c2.b, 102);
+
+            var c3 = ColorMath.parseHex('#f0a');
+            assertEqual(c3.r, 255); assertEqual(c3.g, 0); assertEqual(c3.b, 170);
+
+            assertEqual(ColorMath.parseHex(''), null);
+            assertEqual(ColorMath.parseHex('#12'), null);
+            assertEqual(ColorMath.parseHex('#GGGGGG'), null);
+            assertEqual(ColorMath.parseHex(null), null);
+            assertEqual(ColorMath.parseHex(12345), null);
+        });
+
+        test('rgbToHex formats and clamps boundary values', function () {
+            assertEqual(ColorMath.rgbToHex(0, 0, 0), '#000000');
+            assertEqual(ColorMath.rgbToHex(255, 255, 255), '#FFFFFF');
+            assertEqual(ColorMath.rgbToHex(0, 68, 136), '#004488');
+            assertEqual(ColorMath.rgbToHex(-20, 300, NaN), '#00FF00');
+        });
+
+        test('rgbToHsv <-> hsvToRgb round-trip across key colors', function () {
+            var samples = [
+                [0, 0, 0], [255, 255, 255], [128, 128, 128],
+                [255, 0, 0], [0, 255, 0], [0, 0, 255],
+                [0, 68, 136], [153, 68, 85], [238, 204, 102]
+            ];
+            samples.forEach(function (rgb) {
+                var hsv = ColorMath.rgbToHsv(rgb[0], rgb[1], rgb[2]);
+                var back = ColorMath.hsvToRgb(hsv.h, hsv.s, hsv.v);
+                assert(Math.abs(back.r - rgb[0]) <= 1, 'R drift for ' + rgb);
+                assert(Math.abs(back.g - rgb[1]) <= 1, 'G drift for ' + rgb);
+                assert(Math.abs(back.b - rgb[2]) <= 1, 'B drift for ' + rgb);
+            });
+        });
+
+        test('rgbToHsl <-> hslToRgb round-trip', function () {
+            var samples = [
+                [0, 0, 0], [255, 255, 255], [255, 0, 0], [0, 68, 136], [153, 68, 85]
+            ];
+            samples.forEach(function (rgb) {
+                var hsl = ColorMath.rgbToHsl(rgb[0], rgb[1], rgb[2]);
+                var back = ColorMath.hslToRgb(hsl.h, hsl.s, hsl.l);
+                assert(Math.abs(back.r - rgb[0]) <= 2, 'HSL R drift for ' + rgb);
+                assert(Math.abs(back.g - rgb[1]) <= 2, 'HSL G drift for ' + rgb);
+                assert(Math.abs(back.b - rgb[2]) <= 2, 'HSL B drift for ' + rgb);
+            });
+        });
+
+        test('rgbToCmyk <-> cmykToRgb round-trip including black and white', function () {
+            var blk = ColorMath.rgbToCmyk(0, 0, 0);
+            assertEqual(blk.k, 100);
+            var blkBack = ColorMath.cmykToRgb(blk.c, blk.m, blk.y, blk.k);
+            assertEqual(blkBack.r, 0); assertEqual(blkBack.g, 0); assertEqual(blkBack.b, 0);
+
+            var wht = ColorMath.rgbToCmyk(255, 255, 255);
+            assertEqual(wht.c, 0); assertEqual(wht.k, 0);
+
+            var blue = ColorMath.rgbToCmyk(0, 68, 136);
+            var blueBack = ColorMath.cmykToRgb(blue.c, blue.m, blue.y, blue.k);
+            assert(Math.abs(blueBack.r - 0) <= 3, 'CMYK R');
+            assert(Math.abs(blueBack.g - 68) <= 3, 'CMYK G');
+            assert(Math.abs(blueBack.b - 136) <= 3, 'CMYK B');
+        });
+
+        test('rgbToCdxmlFloat <-> cdxmlFloatToByte exact round-trip for all 256 byte values (both round and ChemDraw floor)', function () {
+            for (var v = 0; v <= 255; v++) {
+                var f = ColorMath.rgbToCdxmlFloat(v);
+                var back = ColorMath.cdxmlFloatToByte(f);
+                assertEqual(back, v, 'CDXML float round-trip for byte ' + v + ' (float=' + f + ')');
+                var cdFloor = Math.floor(parseFloat(f) * 255);
+                assertEqual(cdFloor, v, 'ChemDraw floor(float*255) must equal byte ' + v + ' (float=' + f + ')');
+            }
+        });
+
+        test('contrastTextColor picks high-contrast foreground', function () {
+            assertEqual(ColorMath.contrastTextColor(0, 68, 136), '#FFFFFF');
+            assertEqual(ColorMath.contrastTextColor(238, 204, 102), '#111827');
+        });
+
+        // ---- CdxmlColor tests ----
+
+        test('parseColorTable extracts 8 standard colors with indices 2..9', function () {
+            var colors = CdxmlColor.parseColorTable(SAMPLE_CDXML);
+            assertEqual(colors.length, 8);
+            assertEqual(colors[0].index, 2);
+            assertEqual(colors[0].hex, '#FFFFFF');
+            assertEqual(colors[0].isStandard, true);
+            assertEqual(colors[2].index, 4);
+            assertEqual(colors[2].hex, '#FF0000');
+            assertEqual(colors[7].index, 9);
+            assertEqual(colors[7].hex, '#FF00FF');
+        });
+
+        test('ensureColorInDocument appends custom color at index 10 and deduplicates', function () {
+            var res1 = CdxmlColor.ensureColorInDocument(SAMPLE_CDXML, { r: 0, g: 68, b: 136 });
+            assertEqual(res1.added, true);
+            assertEqual(res1.colorIndex, 10);
+            assert(res1.cdxml.indexOf('<?xml') === 0, 'Preserves XML declaration');
+
+            var parsed = CdxmlColor.parseColorTable(res1.cdxml);
+            assertEqual(parsed.length, 9);
+            assertEqual(parsed[8].index, 10);
+            assertEqual(parsed[8].hex, '#004488');
+            assertEqual(parsed[8].isStandard, false);
+
+            // Deduplicate second call
+            var res2 = CdxmlColor.ensureColorInDocument(res1.cdxml, { r: 0, g: 68, b: 136 });
+            assertEqual(res2.added, false);
+            assertEqual(res2.colorIndex, 10);
+            assertEqual(CdxmlColor.parseColorTable(res2.cdxml).length, 9);
+        });
+
+        test('ensureColorInDocument creates <colortable> when missing', function () {
+            var noTable = '<?xml version="1.0" encoding="UTF-8" ?><CDXML><page id="1"/></CDXML>';
+            var res = CdxmlColor.ensureColorInDocument(noTable, { r: 153, g: 68, b: 85 });
+            assertEqual(res.added, true);
+            assertEqual(res.colorIndex, 10);
+            var parsed = CdxmlColor.parseColorTable(res.cdxml);
+            assertEqual(parsed.length, 9);
+            assertEqual(parsed[8].hex, '#994455');
+        });
+
+        test('ensureColorsInDocument batch-adds and deduplicates palette', function () {
+            var palette = [
+                { r: 255, g: 0, b: 0 },     // already exists at index 4
+                { r: 0, g: 68, b: 136 },    // new -> 10
+                { r: 153, g: 68, b: 85 },   // new -> 11
+                { r: 0, g: 68, b: 136 }     // duplicate within same batch -> 10
+            ];
+            var res = CdxmlColor.ensureColorsInDocument(SAMPLE_CDXML, palette);
+            assertEqual(res.addedCount, 2);
+            assertEqual(res.results[0].index, 4);
+            assertEqual(res.results[0].added, false);
+            assertEqual(res.results[1].index, 10);
+            assertEqual(res.results[2].index, 11);
+            assertEqual(res.results[3].index, 10);
+            assertEqual(res.results[3].added, false);
+        });
+
+        test('applyColorToSelection recolors selected atoms, bonds, text spans, and arrows while preserving unselected objects', function () {
+            var selectionCdxml =
+                '<CDXML><page id="1">' +
+                '<fragment id="10">' +
+                '<n id="12" p="130 100"><t id="13" p="130 100"><s>OH</s></t></n>' +
+                '<b id="14" B="11" E="12"/>' +
+                '</fragment>' +
+                '<arrow id="20"/>' +
+                '</page></CDXML>';
+
+            var res = CdxmlColor.applyColorToSelection(SAMPLE_CDXML, selectionCdxml, { r: 0, g: 68, b: 136 });
+            assertEqual(res.colorIndex, 10);
+            assertEqual(res.added, true);
+            // Selected drawable IDs: n#12, t#13, b#14, arrow#20 = 4 elements
+            assertEqual(res.recoloredCount, 4);
+
+            var parser = new DOMParser();
+            var doc = parser.parseFromString(res.cdxml, 'application/xml');
+            var byId = function (id) {
+                var all = doc.getElementsByTagName('*');
+                for (var i = 0; i < all.length; i++) {
+                    if (all[i].getAttribute('id') === id) return all[i];
+                }
+                return null;
+            };
+
+            assertEqual(byId('12').getAttribute('color'), '10', 'Selected atom 12 recolored');
+            assertEqual(byId('13').getAttribute('color'), '10', 'Selected label 13 recolored');
+            assertEqual(byId('13').getElementsByTagName('s')[0].getAttribute('color'), '10', 'Text span <s> recolored');
+            assertEqual(byId('14').getAttribute('color'), '10', 'Selected bond 14 recolored');
+            assertEqual(byId('20').getAttribute('color'), '10', 'Selected arrow 20 recolored');
+
+            // Unselected elements MUST remain untouched
+            assertEqual(byId('11').getAttribute('color'), null, 'Unselected atom 11 untouched');
+            assertEqual(byId('15').getAttribute('color'), '4', 'Unselected atom 15 preserved color=4');
+            assertEqual(byId('21').getAttribute('color'), null, 'Unselected graphic 21 untouched');
+        });
+
+        test('applyColorToSelection handles non-matching IDs gracefully', function () {
+            var unmatchedSel = '<CDXML><page id="1"><n id="999"/></page></CDXML>';
+            var res = CdxmlColor.applyColorToSelection(SAMPLE_CDXML, unmatchedSel, { r: 10, g: 20, b: 30 });
+            assertEqual(res.recoloredCount, 0);
+            assertEqual(res.matchMode, 'none');
+            assertEqual(res.added, true);
+            assertEqual(res.colorIndex, 10);
+        });
+
+        test('applyColorToSelection falls back to geometric matching when selection IDs are re-numbered', function () {
+            var renumberedSel =
+                '<CDXML><page id="900">' +
+                '<fragment id="910">' +
+                '<n id="911" p="100 100"/>' +
+                '<n id="912" p="130 100"><t id="913" p="130 100"><s>OH</s></t></n>' +
+                '<b id="914" B="911" E="912"/>' +
+                '</fragment>' +
+                '<arrow id="920" Head3D="200 100 0" Tail3D="150 100 0"/>' +
+                '</page></CDXML>';
+
+            var res = CdxmlColor.applyColorToSelection(SAMPLE_CDXML, renumberedSel, { r: 0, g: 68, b: 136 });
+            assertEqual(res.matchMode, 'geometry', 'Should use geometric fallback');
+            assertEqual(res.colorIndex, 10);
+            assertEqual(res.recoloredCount, 5, 'Should match n#11, n#12, t#13, b#14, arrow#20');
+
+            var parser = new DOMParser();
+            var doc = parser.parseFromString(res.cdxml, 'application/xml');
+            var byId = function (id) {
+                var all = doc.getElementsByTagName('*');
+                for (var i = 0; i < all.length; i++) {
+                    if (all[i].getAttribute('id') === id) return all[i];
+                }
+                return null;
+            };
+            assertEqual(byId('11').getAttribute('color'), '10', 'Atom 11 recolored by p');
+            assertEqual(byId('12').getAttribute('color'), '10', 'Atom 12 recolored by p');
+            assertEqual(byId('13').getAttribute('color'), '10', 'Label 13 recolored by p+text');
+            assertEqual(byId('13').getElementsByTagName('s')[0].getAttribute('color'), '10', 'Span recolored');
+            assertEqual(byId('14').getAttribute('color'), '10', 'Bond 14 recolored by endpoint coords');
+            assertEqual(byId('20').getAttribute('color'), '10', 'Arrow 20 recolored by Head3D/Tail3D');
+            assertEqual(byId('15').getAttribute('color'), '4', 'Unselected atom 15 untouched');
+            assertEqual(byId('21').getAttribute('color'), null, 'Unselected graphic 21 untouched');
+        });
+
+        test('applyHighlightToSelection & removeHighlightFromSelection manage highlightColor attribute', function () {
+            var selectionCdxml =
+                '<CDXML><page id="1">' +
+                '<fragment id="10">' +
+                '<n id="12" p="130 100"><t id="13" p="130 100"><s>OH</s></t></n>' +
+                '<b id="14" B="11" E="12"/>' +
+                '</fragment>' +
+                '<arrow id="20"/>' +
+                '</page></CDXML>';
+            var res = CdxmlColor.applyHighlightToSelection(SAMPLE_CDXML, selectionCdxml, { r: 238, g: 204, b: 102 });
+            assertEqual(res.colorIndex, 10, 'New highlight color at slot 10');
+            assertEqual(res.highlightedCount, 4, 'Highlighted 4 selected elements');
+
+            var parser = new DOMParser();
+            var doc = parser.parseFromString(res.cdxml, 'application/xml');
+            var byId = function (id) {
+                var all = doc.getElementsByTagName('*');
+                for (var i = 0; i < all.length; i++) {
+                    if (all[i].getAttribute('id') === id) return all[i];
+                }
+                return null;
+            };
+            assertEqual(byId('12').getAttribute('highlightColor'), '10', 'Atom 12 highlighted');
+            assertEqual(byId('14').getAttribute('highlightColor'), '10', 'Bond 14 highlighted');
+            assertEqual(byId('15').getAttribute('highlightColor'), null, 'Unselected atom 15 not highlighted');
+
+            var cleared = CdxmlColor.removeHighlightFromSelection(res.cdxml, selectionCdxml);
+            assertEqual(cleared.removedCount, 4, 'Removed 4 highlights');
+            var doc2 = parser.parseFromString(cleared.cdxml, 'application/xml');
+            var nodes = doc2.getElementsByTagName('n');
+            for (var n = 0; n < nodes.length; n++) {
+                assertEqual(nodes[n].getAttribute('highlightColor'), null, 'Highlight removed');
+            }
+        });
+
+        test('applyRingFillToSelection & removeRingFillFromSelection create/update/remove ColoredMolecularArea', function () {
+            var BENZENE = '<?xml version="1.0" encoding="UTF-8" ?>' +
+                '<CDXML><colortable>' +
+                '<color r="1" g="1" b="1"/><color r="0" g="0" b="0"/>' +
+                '<color r="1" g="0" b="0"/><color r="1" g="1" b="0"/>' +
+                '<color r="0" g="1" b="0"/><color r="0" g="1" b="1"/>' +
+                '<color r="0" g="0" b="1"/><color r="1" g="0" b="1"/>' +
+                '</colortable><page id="1"><fragment id="10">' +
+                '<n id="1" p="0 0"/><n id="2" p="10 0"/><n id="3" p="15 9"/>' +
+                '<n id="4" p="10 18"/><n id="5" p="0 18"/><n id="6" p="-5 9"/>' +
+                '<b id="101" B="1" E="2"/><b id="102" B="2" E="3"/><b id="103" B="3" E="4"/>' +
+                '<b id="104" B="4" E="5"/><b id="105" B="5" E="6"/><b id="106" B="6" E="1"/>' +
+                '</fragment></page></CDXML>';
+            // Even selecting a single bond in the ring should detect the 6-membered ring
+            var SEL_ONE_BOND = '<CDXML><page id="1"><fragment id="10"><b id="101" B="1" E="2"/></fragment></page></CDXML>';
+
+            var filled = CdxmlColor.applyRingFillToSelection(BENZENE, SEL_ONE_BOND, { r: 238, g: 204, b: 102 });
+            assertEqual(filled.filledCount, 1, 'Filled 1 benzene ring');
+            assertEqual(filled.colorIndex, 10, 'Ring fill color at slot 10');
+
+            var parser = new DOMParser();
+            var doc = parser.parseFromString(filled.cdxml, 'application/xml');
+            var areas = doc.getElementsByTagName('ColoredMolecularArea');
+            assertEqual(areas.length, 1, '1 ColoredMolecularArea created');
+            assertEqual(areas[0].getAttribute('bgcolor'), '10', 'bgcolor is slot 10');
+            assertEqual(areas[0].getAttribute('BasisObjects').split(' ').length, 6, '6 ring bonds in BasisObjects');
+
+            // Applying a second color updates existing ColoredMolecularArea in place (no duplicate)
+            var updated = CdxmlColor.applyRingFillToSelection(filled.cdxml, SEL_ONE_BOND, { r: 102, g: 153, b: 204 });
+            var doc2 = parser.parseFromString(updated.cdxml, 'application/xml');
+            var areas2 = doc2.getElementsByTagName('ColoredMolecularArea');
+            assertEqual(areas2.length, 1, 'Still 1 ColoredMolecularArea (updated in place)');
+            assertEqual(areas2[0].getAttribute('bgcolor'), '11', 'bgcolor updated to slot 11');
+
+            // Removing ring fill deletes the ColoredMolecularArea
+            var removed = CdxmlColor.removeRingFillFromSelection(updated.cdxml, SEL_ONE_BOND);
+            assertEqual(removed.removedCount, 1, 'Removed 1 ring fill');
+            var doc3 = parser.parseFromString(removed.cdxml, 'application/xml');
+            assertEqual(doc3.getElementsByTagName('ColoredMolecularArea').length, 0, 'No ColoredMolecularArea left');
+        });
+
+        test('parseColorTable treats non-default colors at slots 4..9 as custom (non-standard) on custom templates', function () {
+            var customTemplate = '<?xml version="1.0" encoding="UTF-8" ?>' +
+                '<CDXML><colortable>' +
+                '<color r="1" g="1" b="1"/>' +
+                '<color r="0" g="0" b="0"/>' +
+                '<color r="0.4000" g="0.4000" b="0.4000"/>' +
+                '<color r="0.7020" g="0.7020" b="0.7020"/>' +
+                '<color r="0.4510" g="0.4510" b="0.5451"/>' +
+                '</colortable><page id="1"/></CDXML>';
+            var colors = CdxmlColor.parseColorTable(customTemplate);
+            assertEqual(colors.length, 5);
+            assertEqual(colors[0].isStandard, true, 'White at slot 2 is standard');
+            assertEqual(colors[1].isStandard, true, 'Black at slot 3 is standard');
+            assertEqual(colors[2].isStandard, false, 'Custom grey at slot 4 is NOT standard');
+            assertEqual(colors[3].isStandard, false, 'Custom light grey at slot 5 is NOT standard');
+            assertEqual(colors[4].isStandard, false, 'Custom slate at slot 6 is NOT standard');
+        });
+
+        test('removeRingFillFromSelection on fused rings removes only selected ring and preserves adjacent ring', function () {
+            // Naphthalene: Ring A (nodes 1..6, bonds 11..16, shared bond 16=6-1),
+            // Ring B (nodes 1,6,7,8,9,10, bonds 16,17,18,19,20,21)
+            var naph =
+                '<CDXML><colortable><color r="1" g="1" b="1"/><color r="0" g="0" b="0"/></colortable>' +
+                '<page id="1"><fragment id="2">' +
+                '<n id="1" p="0 0"/><n id="2" p="10 0"/><n id="3" p="15 10"/><n id="4" p="10 20"/><n id="5" p="0 20"/><n id="6" p="-5 10"/>' +
+                '<n id="7" p="-15 20"/><n id="8" p="-25 20"/><n id="9" p="-30 10"/><n id="10" p="-25 0"/>' +
+                '<b id="11" B="1" E="2"/><b id="12" B="2" E="3"/><b id="13" B="3" E="4"/><b id="14" B="4" E="5"/><b id="15" B="5" E="6"/><b id="16" B="6" E="1"/>' +
+                '<b id="17" B="6" E="7"/><b id="18" B="7" E="8"/><b id="19" B="8" E="9"/><b id="20" B="9" E="10"/><b id="21" B="10" E="1"/>' +
+                '</fragment></page></CDXML>';
+            // Fill both rings
+            var filled = CdxmlColor.applyRingFillToSelection(naph, naph, { r: 238, g: 204, b: 102 });
+            assertEqual(filled.filledCount, 2, 'Both naphthalene rings filled');
+
+            // Select only Ring A (bonds 11..16, which includes shared bond 16)
+            var selRingA =
+                '<CDXML><page id="1"><fragment id="2">' +
+                '<b id="11" B="1" E="2"/><b id="12" B="2" E="3"/><b id="13" B="3" E="4"/><b id="14" B="4" E="5"/><b id="15" B="5" E="6"/><b id="16" B="6" E="1"/>' +
+                '</fragment></page></CDXML>';
+            var cleared = CdxmlColor.removeRingFillFromSelection(filled.cdxml, selRingA);
+            assertEqual(cleared.removedCount, 1, 'Only Ring A removed (not Ring B via shared bond 16)');
+            var areaMatches = cleared.cdxml.match(/<ColoredMolecularArea\b/g) || [];
+            assertEqual(areaMatches.length, 1, 'Ring B ColoredMolecularArea preserved');
+        });
+
+        test('invalid CDXML inputs throw descriptive errors', function () {
+            var threwEmpty = false;
+            try { CdxmlColor.parseColorTable(''); } catch (e) { threwEmpty = true; }
+            assert(threwEmpty, 'Empty CDXML must throw');
+
+            var threwBadRoot = false;
+            try { CdxmlColor.parseColorTable('<notcdxml/>'); } catch (e) { threwBadRoot = true; }
+            assert(threwBadRoot, 'Non-CDXML root must throw');
+
+            var threwMalformed = false;
+            try { CdxmlColor.parseColorTable('<CDXML><unclosed>'); } catch (e) { threwMalformed = true; }
+            assert(threwMalformed, 'Malformed XML must throw');
+        });
+
+        var envInfo = 'ENV: isSecureContext=' + window.isSecureContext +
+            ', EyeDropper=' + (typeof window.EyeDropper) +
+            ', protocol=' + window.location.protocol;
+
+        document.getElementById('results').textContent =
+            logs.join('\n') +
+            '\n\n' + envInfo +
+            '\nSUMMARY: ' + passed + ' passed, ' + failed + ' failed';
+    })();
+    </script>
+</body>
+</html>
