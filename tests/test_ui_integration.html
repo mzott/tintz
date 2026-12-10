@@ -69,8 +69,18 @@
             // - openURLInDefaultBrowser() enforces URLBase::IsWebURL() (http/https only)
             // - window.open() triggers ChemDrawWebBrowser.NewWindowRequested -> Process.Start(e.Uri); e.Handled = true;
             // - HandleURLSignal() parses ONLY the URL #fragment (URL::GetFragment -> ParseAsQuery) for state=...
+            var saveScrollCalls = 0;
             win.open = function (url) {
                 lastOpenedUrl = url;
+                if (typeof url === 'string' && url.indexOf('chemdraw-colorpicker://save-scroll') === 0) {
+                    saveScrollCalls++;
+                    var sm = url.match(/[?&]state=([^&]+)/);
+                    if (sm) {
+                        dispatchChemDrawCallbackUrl(
+                            'com.revvity.chemdraw.addin://callback#state=' + sm[1] + '&scroll=1&hwnd=1A2B&vx=120&vy=340&vc=0&hc=0'
+                        );
+                    }
+                }
                 return null; // WebView2 returns null when e.Handled = true
             };
 

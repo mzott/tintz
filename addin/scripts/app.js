@@ -465,6 +465,33 @@
         }
     }
 
+    function parseScrollCallbackPayload(payload) {
+        var text = typeof payload === 'string' ? payload : '';
+        if (!text && payload && typeof payload === 'object') {
+            return {
+                hwnd: payload.hwnd ? String(payload.hwnd) : '0',
+                vx: Number(payload.vx) || 0,
+                vy: Number(payload.vy) || 0,
+                vc: payload.vc ? String(payload.vc) : '0',
+                hc: payload.hc ? String(payload.hc) : '0'
+            };
+        }
+        if (!text) return null;
+        var getField = function (name) {
+            var m = text.match(new RegExp('(?:^|[?&#])' + name + '=([^&#]+)', 'i'));
+            return m ? decodeURIComponent(m[1]) : '';
+        };
+        var hwnd = getField('hwnd');
+        if (!hwnd) return null;
+        return {
+            hwnd: hwnd,
+            vx: parseInt(getField('vx'), 10) || 0,
+            vy: parseInt(getField('vy'), 10) || 0,
+            vc: getField('vc') || '0',
+            hc: getField('hc') || '0'
+        };
+    }
+
     function replaceActiveDocumentSafely(originalCdxml, updatedCdxml) {
         ChemDrawAPI.activeDocument.clear();
         try {
@@ -478,6 +505,77 @@
                 // Rollback failed too
             }
             throw err;
+        }
+    }
+
+    function replaceActiveDocumentWithScrollPreserve(originalCdxml, updatedCdxml, onSuccess, onError) {
+        var runReplace = function (scrollSnap) {
+            try {
+                replaceActiveDocumentSafely(originalCdxml, updatedCdxml);
+                tryClearDocumentSelection();
+                refreshDocumentState();
+                if (typeof onSuccess === 'function') {
+                    onSuccess();
+                }
+                if (scrollSnap && scrollSnap.hwnd && scrollSnap.hwnd !== '0' &&
+                    (scrollSnap.vx > 0 || scrollSnap.vy > 0)) {
+                    setTimeout(function () {
+                        try {
+                            var restoreUrl = 'chemdraw-colorpicker://restore-scroll' +
+                                '?hwnd=' + encodeURIComponent(scrollSnap.hwnd) +
+                                '&vx=' + encodeURIComponent(String(scrollSnap.vx)) +
+                                '&vy=' + encodeURIComponent(String(scrollSnap.vy)) +
+                                '&vc=' + encodeURIComponent(scrollSnap.vc || '0') +
+                                '&hc=' + encodeURIComponent(scrollSnap.hc || '0');
+                            window.open(restoreUrl, '_blank');
+                        } catch (restoreErr) {
+                            // Non-fatal scroll restore failure
+                        }
+                    }, 45);
+                }
+            } catch (err) {
+                if (typeof onError === 'function') {
+                    onError(err);
+                }
+            }
+        };
+
+        if (!hasChemDraw() || typeof ChemDrawAPI.registerURLTriggeredCallback !== 'function') {
+            runReplace(null);
+            return;
+        }
+
+        var completed = false;
+        var callbackKey = null;
+        var timer = null;
+
+        var finish = function (snap) {
+            if (completed) return;
+            completed = true;
+            if (timer !== null) {
+                clearTimeout(timer);
+                timer = null;
+            }
+            try {
+                if (callbackKey && ChemDrawAPI.handlers) {
+                    delete ChemDrawAPI.handlers['ChemDrawAPI.events.callback.' + callbackKey];
+                }
+            } catch (cleanupErr) {
+                // Non-fatal
+            }
+            runReplace(snap);
+        };
+
+        try {
+            callbackKey = ChemDrawAPI.registerURLTriggeredCallback(function (payload) {
+                finish(parseScrollCallbackPayload(payload));
+            });
+            timer = setTimeout(function () {
+                finish(null);
+            }, 450);
+            window.open('chemdraw-colorpicker://save-scroll?state=' + encodeURIComponent(callbackKey), '_blank');
+        } catch (err) {
+            finish(null);
         }
     }
 
@@ -588,12 +686,18 @@
             var result = CdxmlColor.applyColorToSelection(docCdxml, selCdxml, state.rgb);
 
             if (result.recoloredCount > 0) {
-                replaceActiveDocumentSafely(docCdxml, result.cdxml);
-                tryClearDocumentSelection();
-                refreshDocumentState();
-                setStatus(
-                    'Applied ' + hex + ' to ' + result.recoloredCount + ' selected element(s) & added to Custom Colors.',
-                    'success'
+                replaceActiveDocumentWithScrollPreserve(
+                    docCdxml,
+                    result.cdxml,
+                    function () {
+                        setStatus(
+                            'Applied ' + hex + ' to ' + result.recoloredCount + ' selected element(s) & added to Custom Colors.',
+                            'success'
+                        );
+                    },
+                    function (err) {
+                        setStatus('Could not apply color: ' + err.message, 'error');
+                    }
                 );
             } else {
                 // Fallback: still ensure color is added to document Custom Colors
@@ -628,12 +732,18 @@
             var result = CdxmlColor.applyHighlightToSelection(docCdxml, selCdxml, state.rgb);
 
             if (result.highlightedCount > 0) {
-                replaceActiveDocumentSafely(docCdxml, result.cdxml);
-                tryClearDocumentSelection();
-                refreshDocumentState();
-                setStatus(
-                    'Highlighted ' + result.highlightedCount + ' selected element(s) with ' + hex + '.',
-                    'success'
+                replaceActiveDocumentWithScrollPreserve(
+                    docCdxml,
+                    result.cdxml,
+                    function () {
+                        setStatus(
+                            'Highlighted ' + result.highlightedCount + ' selected element(s) with ' + hex + '.',
+                            'success'
+                        );
+                    },
+                    function (err) {
+                        setStatus('Could not apply highlight: ' + err.message, 'error');
+                    }
                 );
             } else {
                 setStatus('No highlightable elements matched the current selection.', 'warn');
@@ -658,10 +768,16 @@
             var result = CdxmlColor.removeHighlightFromSelection(docCdxml, selCdxml);
 
             if (result.removedCount > 0) {
-                replaceActiveDocumentSafely(docCdxml, result.cdxml);
-                tryClearDocumentSelection();
-                refreshDocumentState();
-                setStatus('Removed highlight from ' + result.removedCount + ' element(s).', 'success');
+                replaceActiveDocumentWithScrollPreserve(
+                    docCdxml,
+                    result.cdxml,
+                    function () {
+                        setStatus('Removed highlight from ' + result.removedCount + ' element(s).', 'success');
+                    },
+                    function (err) {
+                        setStatus('Could not remove highlight: ' + err.message, 'error');
+                    }
+                );
             } else {
                 setStatus('No highlights found on the selected elements.', '');
             }
@@ -686,12 +802,18 @@
             var result = CdxmlColor.applyRingFillToSelection(docCdxml, selCdxml, state.rgb);
 
             if (result.filledCount > 0) {
-                replaceActiveDocumentSafely(docCdxml, result.cdxml);
-                tryClearDocumentSelection();
-                refreshDocumentState();
-                setStatus(
-                    'Filled ' + result.filledCount + ' ring(s) with ' + hex + '.',
-                    'success'
+                replaceActiveDocumentWithScrollPreserve(
+                    docCdxml,
+                    result.cdxml,
+                    function () {
+                        setStatus(
+                            'Filled ' + result.filledCount + ' ring(s) with ' + hex + '.',
+                            'success'
+                        );
+                    },
+                    function (err) {
+                        setStatus('Could not apply ring fill: ' + err.message, 'error');
+                    }
                 );
             } else {
                 setStatus('No closed ring found in selection. Select a ring or ring bond first.', 'warn');
@@ -716,10 +838,16 @@
             var result = CdxmlColor.removeRingFillFromSelection(docCdxml, selCdxml);
 
             if (result.removedCount > 0) {
-                replaceActiveDocumentSafely(docCdxml, result.cdxml);
-                tryClearDocumentSelection();
-                refreshDocumentState();
-                setStatus('Removed ring fill from ' + result.removedCount + ' ring(s).', 'success');
+                replaceActiveDocumentWithScrollPreserve(
+                    docCdxml,
+                    result.cdxml,
+                    function () {
+                        setStatus('Removed ring fill from ' + result.removedCount + ' ring(s).', 'success');
+                    },
+                    function (err) {
+                        setStatus('Could not remove ring fill: ' + err.message, 'error');
+                    }
+                );
             } else {
                 setStatus('No ring fill found on the selected ring(s).', '');
             }

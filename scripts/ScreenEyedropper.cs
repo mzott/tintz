@@ -1,10 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -15,11 +19,102 @@ namespace ChemDrawColorPicker
         // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4
         internal static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
 
+        internal const int GWL_STYLE = -16;
+        internal const int WS_HSCROLL = 0x00100000;
+        internal const int WS_VSCROLL = 0x00200000;
+        internal const int SBS_VERT = 0x0001;
+
+        internal const int SB_HORZ = 0;
+        internal const int SB_VERT = 1;
+        internal const int SB_CTL = 2;
+
+        internal const uint SIF_RANGE = 0x0001;
+        internal const uint SIF_PAGE = 0x0002;
+        internal const uint SIF_POS = 0x0004;
+        internal const uint SIF_TRACKPOS = 0x0010;
+        internal const uint SIF_ALL = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS;
+
+        internal const uint WM_HSCROLL = 0x0114;
+        internal const uint WM_VSCROLL = 0x0115;
+        internal const uint WM_MDIGETACTIVE = 0x0229;
+
+        internal const int SB_THUMBPOSITION = 4;
+        internal const int SB_ENDSCROLL = 8;
+
+        internal const uint RDW_INVALIDATE = 0x0001;
+        internal const uint RDW_ALLCHILDREN = 0x0080;
+        internal const uint RDW_UPDATENOW = 0x0100;
+
+        internal delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct SCROLLINFO
+        {
+            public uint cbSize;
+            public uint fMask;
+            public int nMin;
+            public int nMax;
+            public uint nPage;
+            public int nPos;
+            public int nTrackPos;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
         [DllImport("user32.dll")]
         internal static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
 
         [DllImport("user32.dll")]
         internal static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        internal static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        internal static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        internal static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        internal static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        internal static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll")]
+        internal static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        internal static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        internal static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        internal static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        internal static extern bool GetScrollInfo(IntPtr hwnd, int fnBar, ref SCROLLINFO lpsi);
+
+        [DllImport("user32.dll")]
+        internal static extern int SetScrollInfo(IntPtr hwnd, int fnBar, ref SCROLLINFO lpsi, bool fRedraw);
+
+        [DllImport("user32.dll")]
+        internal static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+        internal static IntPtr MakeWParam(int low, int high)
+        {
+            int clampedHigh = Math.Max(0, Math.Min(0xFFFF, high));
+            return new IntPtr((clampedHigh << 16) | (low & 0xFFFF));
+        }
 
         internal static void EnableBestDpiAwareness()
         {
@@ -30,6 +125,265 @@ namespace ChemDrawColorPicker
             }
             catch { }
             try { SetProcessDPIAware(); } catch { }
+        }
+    }
+
+    internal struct ScrollSnapshot
+    {
+        public IntPtr Hwnd;
+        public int Vx;
+        public int Vy;
+        public IntPtr VScrollCtl;
+        public IntPtr HScrollCtl;
+    }
+
+    internal static class ScrollHelper
+    {
+        private static string GetClass(IntPtr hwnd)
+        {
+            StringBuilder sb = new StringBuilder(128);
+            NativeMethods.GetClassName(hwnd, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        private static bool TryGetScrollInfo(IntPtr hwnd, int bar, out NativeMethods.SCROLLINFO si)
+        {
+            si = new NativeMethods.SCROLLINFO();
+            si.cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.SCROLLINFO));
+            si.fMask = NativeMethods.SIF_ALL;
+            return NativeMethods.GetScrollInfo(hwnd, bar, ref si);
+        }
+
+        private static long GetWindowArea(IntPtr hwnd)
+        {
+            NativeMethods.RECT r;
+            if (!NativeMethods.GetWindowRect(hwnd, out r))
+                return 0;
+            long w = Math.Max(0, r.Right - r.Left);
+            long h = Math.Max(0, r.Bottom - r.Top);
+            return w * h;
+        }
+
+        internal static ScrollSnapshot CaptureForRoot(IntPtr rootHwnd)
+        {
+            ScrollSnapshot snap = new ScrollSnapshot();
+            if (rootHwnd == IntPtr.Zero || !NativeMethods.IsWindow(rootHwnd))
+                return snap;
+
+            // Check if root itself is directly scrollable
+            IntPtr searchRoot = rootHwnd;
+
+            // If this is an MDI frame, narrow to the active MDI child document window
+            IntPtr mdiClient = IntPtr.Zero;
+            NativeMethods.EnumChildWindows(rootHwnd, delegate(IntPtr ch, IntPtr lp)
+            {
+                if (NativeMethods.IsWindowVisible(ch) &&
+                    string.Equals(GetClass(ch), "MDIClient", StringComparison.OrdinalIgnoreCase))
+                {
+                    mdiClient = ch;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            if (mdiClient != IntPtr.Zero)
+            {
+                IntPtr activeChild = NativeMethods.SendMessage(mdiClient, NativeMethods.WM_MDIGETACTIVE, IntPtr.Zero, IntPtr.Zero);
+                if (activeChild != IntPtr.Zero && NativeMethods.IsWindow(activeChild))
+                {
+                    searchRoot = activeChild;
+                }
+            }
+
+            List<IntPtr> candidates = new List<IntPtr>();
+            candidates.Add(searchRoot);
+            NativeMethods.EnumChildWindows(searchRoot, delegate(IntPtr ch, IntPtr lp)
+            {
+                if (NativeMethods.IsWindowVisible(ch))
+                {
+                    candidates.Add(ch);
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            // 1. Prefer the largest visible window with WS_VSCROLL or WS_HSCROLL and active scroll range
+            IntPtr bestCanvas = IntPtr.Zero;
+            long bestArea = -1;
+            int bestVx = 0, bestVy = 0;
+
+            IntPtr foundVCtl = IntPtr.Zero;
+            IntPtr foundHCtl = IntPtr.Zero;
+            int ctlVx = 0, ctlVy = 0;
+
+            foreach (IntPtr h in candidates)
+            {
+                string cls = GetClass(h);
+                int style = NativeMethods.GetWindowLong(h, NativeMethods.GWL_STYLE);
+
+                if (string.Equals(cls, "ScrollBar", StringComparison.OrdinalIgnoreCase))
+                {
+                    NativeMethods.SCROLLINFO csi;
+                    if (TryGetScrollInfo(h, NativeMethods.SB_CTL, out csi) && csi.nMax > csi.nMin)
+                    {
+                        if ((style & NativeMethods.SBS_VERT) != 0)
+                        {
+                            foundVCtl = h;
+                            ctlVy = csi.nPos;
+                        }
+                        else
+                        {
+                            foundHCtl = h;
+                            ctlVx = csi.nPos;
+                        }
+                    }
+                    continue;
+                }
+
+                bool hasV = (style & NativeMethods.WS_VSCROLL) != 0;
+                bool hasH = (style & NativeMethods.WS_HSCROLL) != 0;
+                if (!hasV && !hasH)
+                    continue;
+
+                NativeMethods.SCROLLINFO vsi = default(NativeMethods.SCROLLINFO);
+                NativeMethods.SCROLLINFO hsi = default(NativeMethods.SCROLLINFO);
+                bool okV = hasV && TryGetScrollInfo(h, NativeMethods.SB_VERT, out vsi) && vsi.nMax > vsi.nMin;
+                bool okH = hasH && TryGetScrollInfo(h, NativeMethods.SB_HORZ, out hsi) && hsi.nMax > hsi.nMin;
+                if (!okV && !okH)
+                    continue;
+
+                long area = GetWindowArea(h);
+                if (area > bestArea)
+                {
+                    bestArea = area;
+                    bestCanvas = h;
+                    bestVx = okH ? hsi.nPos : 0;
+                    bestVy = okV ? vsi.nPos : 0;
+                }
+            }
+
+            if (bestCanvas != IntPtr.Zero)
+            {
+                snap.Hwnd = bestCanvas;
+                snap.Vx = bestVx;
+                snap.Vy = bestVy;
+                return snap;
+            }
+
+            // 2. Fallback: standalone ScrollBar child controls owned by searchRoot
+            if (foundVCtl != IntPtr.Zero || foundHCtl != IntPtr.Zero)
+            {
+                snap.Hwnd = searchRoot;
+                snap.Vx = ctlVx;
+                snap.Vy = ctlVy;
+                snap.VScrollCtl = foundVCtl;
+                snap.HScrollCtl = foundHCtl;
+            }
+
+            return snap;
+        }
+
+        internal static ScrollSnapshot CaptureActiveChemDrawScroll()
+        {
+            HashSet<uint> cdPids = new HashSet<uint>();
+            try
+            {
+                foreach (Process p in Process.GetProcessesByName("ChemDraw"))
+                {
+                    cdPids.Add((uint)p.Id);
+                }
+            }
+            catch { }
+
+            if (cdPids.Count == 0)
+                return new ScrollSnapshot();
+
+            List<IntPtr> topWindows = new List<IntPtr>();
+            NativeMethods.EnumWindows(delegate(IntPtr h, IntPtr lp)
+            {
+                uint pid;
+                NativeMethods.GetWindowThreadProcessId(h, out pid);
+                if (cdPids.Contains(pid) && NativeMethods.IsWindowVisible(h))
+                {
+                    topWindows.Add(h);
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            foreach (IntPtr top in topWindows)
+            {
+                ScrollSnapshot snap = CaptureForRoot(top);
+                if (snap.Hwnd != IntPtr.Zero)
+                    return snap;
+            }
+            return new ScrollSnapshot();
+        }
+
+        private static void ApplyBarScroll(IntPtr targetHwnd, int bar, uint wmMsg, IntPtr ctlHwnd, int pos)
+        {
+            IntPtr scrollTarget = (bar == NativeMethods.SB_CTL && ctlHwnd != IntPtr.Zero) ? ctlHwnd : targetHwnd;
+            NativeMethods.SCROLLINFO cur;
+            int clamped = pos;
+            if (TryGetScrollInfo(scrollTarget, bar, out cur) && cur.nMax > cur.nMin)
+            {
+                int maxAllowed = cur.nMax;
+                if (cur.nPage > 0)
+                {
+                    maxAllowed = Math.Max(cur.nMin, cur.nMax - (int)cur.nPage + 1);
+                }
+                clamped = Math.Max(cur.nMin, Math.Min(maxAllowed, pos));
+            }
+
+            NativeMethods.SCROLLINFO si = new NativeMethods.SCROLLINFO();
+            si.cbSize = (uint)Marshal.SizeOf(typeof(NativeMethods.SCROLLINFO));
+            si.fMask = NativeMethods.SIF_POS | NativeMethods.SIF_TRACKPOS;
+            si.nPos = clamped;
+            si.nTrackPos = clamped;
+            NativeMethods.SetScrollInfo(scrollTarget, bar, ref si, true);
+
+            IntPtr lParam = (bar == NativeMethods.SB_CTL) ? ctlHwnd : IntPtr.Zero;
+            NativeMethods.SendMessage(targetHwnd, wmMsg, NativeMethods.MakeWParam(NativeMethods.SB_THUMBPOSITION, clamped), lParam);
+            NativeMethods.SendMessage(targetHwnd, wmMsg, NativeMethods.MakeWParam(NativeMethods.SB_ENDSCROLL, 0), lParam);
+        }
+
+        internal static bool RestoreScroll(ScrollSnapshot snap)
+        {
+            if (snap.Hwnd == IntPtr.Zero || !NativeMethods.IsWindow(snap.Hwnd))
+                return false;
+
+            // Brief wait so ChemDraw finishes laying out newly pasted CDXML
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                if (attempt > 0)
+                    Thread.Sleep(35);
+
+                if (snap.VScrollCtl != IntPtr.Zero || snap.HScrollCtl != IntPtr.Zero)
+                {
+                    if (snap.VScrollCtl != IntPtr.Zero && NativeMethods.IsWindow(snap.VScrollCtl))
+                        ApplyBarScroll(snap.Hwnd, NativeMethods.SB_CTL, NativeMethods.WM_VSCROLL, snap.VScrollCtl, snap.Vy);
+                    if (snap.HScrollCtl != IntPtr.Zero && NativeMethods.IsWindow(snap.HScrollCtl))
+                        ApplyBarScroll(snap.Hwnd, NativeMethods.SB_CTL, NativeMethods.WM_HSCROLL, snap.HScrollCtl, snap.Vx);
+                    NativeMethods.RedrawWindow(snap.Hwnd, IntPtr.Zero, IntPtr.Zero,
+                        NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_UPDATENOW | NativeMethods.RDW_ALLCHILDREN);
+                    return true;
+                }
+
+                NativeMethods.SCROLLINFO vsi;
+                NativeMethods.SCROLLINFO hsi;
+                bool hasVRange = TryGetScrollInfo(snap.Hwnd, NativeMethods.SB_VERT, out vsi) && vsi.nMax > vsi.nMin;
+                bool hasHRange = TryGetScrollInfo(snap.Hwnd, NativeMethods.SB_HORZ, out hsi) && hsi.nMax > hsi.nMin;
+                if (!hasVRange && !hasHRange && attempt < 3)
+                    continue;
+
+                if (hasVRange)
+                    ApplyBarScroll(snap.Hwnd, NativeMethods.SB_VERT, NativeMethods.WM_VSCROLL, IntPtr.Zero, snap.Vy);
+                if (hasHRange)
+                    ApplyBarScroll(snap.Hwnd, NativeMethods.SB_HORZ, NativeMethods.WM_HSCROLL, IntPtr.Zero, snap.Vx);
+
+                NativeMethods.RedrawWindow(snap.Hwnd, IntPtr.Zero, IntPtr.Zero,
+                    NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_UPDATENOW | NativeMethods.RDW_ALLCHILDREN);
+                return true;
+            }
+            return false;
         }
     }
 
@@ -263,15 +617,61 @@ namespace ChemDrawColorPicker
             return "com.perkinelmer.chemdraw.addin";
         }
 
-        private static string ParseStateParam(string[] args)
+        private static string ParseParam(string[] args, string name)
         {
             if (args == null || args.Length == 0)
                 return null;
             string joined = string.Join(" ", args);
-            Match m = Regex.Match(joined, @"[?&#]state=([^&#/\s]+)", RegexOptions.IgnoreCase);
+            Match m = Regex.Match(joined, @"[?&#]" + Regex.Escape(name) + @"=([^&#/\s]+)", RegexOptions.IgnoreCase);
             if (m.Success)
                 return Uri.UnescapeDataString(m.Groups[1].Value).TrimEnd('/');
             return null;
+        }
+
+        private static string ParseStateParam(string[] args)
+        {
+            return ParseParam(args, "state");
+        }
+
+        private static string ParseAction(string[] args)
+        {
+            if (args == null || args.Length == 0)
+                return "pick";
+            string joined = string.Join(" ", args);
+            Match m = Regex.Match(joined, @"chemdraw-colorpicker://([a-z0-9_-]+)", RegexOptions.IgnoreCase);
+            if (m.Success)
+                return m.Groups[1].Value.ToLowerInvariant();
+            return "pick";
+        }
+
+        private static IntPtr ParseHexPtr(string val)
+        {
+            if (string.IsNullOrEmpty(val))
+                return IntPtr.Zero;
+            long parsed;
+            if (long.TryParse(val, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out parsed))
+                return new IntPtr(parsed);
+            return IntPtr.Zero;
+        }
+
+        private static int ParseIntSafe(string val)
+        {
+            int parsed;
+            return int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) ? parsed : 0;
+        }
+
+        private static void SendRawFragmentCallback(string stateKey, string extraFragment)
+        {
+            if (string.IsNullOrEmpty(stateKey))
+                return;
+            string scheme = GetChemDrawCallbackScheme();
+            string url = scheme + "://callback#state=" + Uri.EscapeDataString(stateKey) +
+                (string.IsNullOrEmpty(extraFragment) ? "" : "&" + extraFragment);
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch { }
         }
 
         private static Bitmap CaptureVirtualScreen(out Rectangle virtualBounds)
@@ -368,7 +768,78 @@ namespace ChemDrawColorPicker
                 return 2;
             }
 
+            // Non-interactive self-test mode: --test-scroll <outFile>
+            if (args != null && args.Length >= 2 && args[0] == "--test-scroll")
+            {
+                using (Form f = new Form())
+                using (Panel p = new Panel())
+                using (Panel inner = new Panel())
+                {
+                    f.StartPosition = FormStartPosition.Manual;
+                    f.Location = new Point(-2000, -2000);
+                    f.Size = new Size(300, 300);
+                    p.Dock = DockStyle.Fill;
+                    p.AutoScroll = true;
+                    inner.Size = new Size(1200, 1600);
+                    p.Controls.Add(inner);
+                    f.Controls.Add(p);
+                    f.Show();
+                    Application.DoEvents();
+
+                    p.AutoScrollPosition = new Point(120, 340);
+                    Application.DoEvents();
+                    ScrollSnapshot saved = ScrollHelper.CaptureForRoot(f.Handle);
+
+                    // Simulate clear() resetting scroll to (0, 0)
+                    p.AutoScrollPosition = new Point(0, 0);
+                    Application.DoEvents();
+                    ScrollSnapshot afterReset = ScrollHelper.CaptureForRoot(f.Handle);
+
+                    bool restored = ScrollHelper.RestoreScroll(saved);
+                    Application.DoEvents();
+                    ScrollSnapshot afterRestore = ScrollHelper.CaptureForRoot(f.Handle);
+
+                    f.Close();
+                    System.IO.File.WriteAllText(
+                        args[1],
+                        string.Format(
+                            "saved={0},{1}\nreset={2},{3}\nrestored={4}\nafter={5},{6}\n",
+                            saved.Vx, saved.Vy, afterReset.Vx, afterReset.Vy, restored, afterRestore.Vx, afterRestore.Vy
+                        )
+                    );
+                    return (saved.Vx > 0 && saved.Vy > 0 && afterRestore.Vx == saved.Vx && afterRestore.Vy == saved.Vy) ? 0 : 1;
+                }
+            }
+
+            string action = ParseAction(args);
             string stateKey = ParseStateParam(args);
+
+            if (action == "save-scroll")
+            {
+                ScrollSnapshot snap = ScrollHelper.CaptureActiveChemDrawScroll();
+                string extra = string.Format(
+                    "scroll=1&hwnd={0:X}&vx={1}&vy={2}&vc={3:X}&hc={4:X}",
+                    snap.Hwnd.ToInt64(), snap.Vx, snap.Vy,
+                    snap.VScrollCtl.ToInt64(), snap.HScrollCtl.ToInt64()
+                );
+                SendRawFragmentCallback(stateKey, extra);
+                return 0;
+            }
+
+            if (action == "restore-scroll")
+            {
+                ScrollSnapshot snap = new ScrollSnapshot
+                {
+                    Hwnd = ParseHexPtr(ParseParam(args, "hwnd")),
+                    Vx = ParseIntSafe(ParseParam(args, "vx")),
+                    Vy = ParseIntSafe(ParseParam(args, "vy")),
+                    VScrollCtl = ParseHexPtr(ParseParam(args, "vc")),
+                    HScrollCtl = ParseHexPtr(ParseParam(args, "hc"))
+                };
+                ScrollHelper.RestoreScroll(snap);
+                return 0;
+            }
+
             try
             {
                 Rectangle bounds;
